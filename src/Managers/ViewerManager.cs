@@ -672,7 +672,11 @@ namespace quick_image_viewer.Managers
             }
         }
 
-        public void InvalidatePage(int index) => _pageControls[index].PageCanvas.Invalidate();
+        public void InvalidatePage(int index)
+        {
+            if (index < 0 || index >= _pageControls.Length) return;
+            _pageControls[index].PageCanvas.Invalidate();
+        }
 
         public void UpdateStretch(bool resetPosition = false)
         {
@@ -766,9 +770,13 @@ namespace quick_image_viewer.Managers
         {
             if (_settings.MangaSplitCount == 4 && _settings.QuadLayoutMode == 0)
             {
+                if (_lastLayoutState.MangaSplitCount < 0 || _window.Playlist.Count == 0) return;
+
+                int currentIndex = _window.CurrentIndex;
+                var playlistSnapshot = _window.Playlist.ToList();
                 _ = Task.Run(() =>
                 {
-                    int newLayout = _layoutManager.GetEffectiveQuadLayout(_window.CurrentIndex, _window.Playlist, width, height);
+                    int newLayout = _layoutManager.GetEffectiveQuadLayout(currentIndex, playlistSnapshot, width, height);
                     if (newLayout != _cachedQuadLayout)
                     {
                         _cachedQuadLayout = newLayout;
@@ -808,7 +816,10 @@ namespace quick_image_viewer.Managers
 
         private void ApplyCurrentLayout()
         {
-            if (_window.ViewerControl == null || _window.State.IsDisplayUpdating) return;
+            if (_window.ViewerControl == null || _window.State.IsDisplayUpdating || _lastLayoutState.MangaSplitCount < 0) return;
+            UpdateBufferReferences();
+            if (_pageControls.Length == 0) return;
+
             int currentBufferIdx = _window.ViewerControl.CurrentBufferIndex;
             int splitCount = _settings.MangaSplitCount;
             int effectiveSplitCount = _lastLayoutState.EffectiveSplitCount;
