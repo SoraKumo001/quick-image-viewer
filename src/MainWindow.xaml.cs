@@ -817,6 +817,7 @@ namespace quick_image_viewer
         private void DisposeManagedResources()
         {
             PrintService.UnregisterForPrinting();
+            PlaylistManager.Dispose();
             ViewerManager.Dispose();
             GridManager.Dispose();
             SlideshowManager.Dispose();

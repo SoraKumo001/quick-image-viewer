@@ -1,7 +1,8 @@
+using System;
 using System.Collections.Generic;
 namespace quick_image_viewer.Interfaces
 {
-    public interface IPlaylistManager
+    public interface IPlaylistManager : IDisposable
     {
         void Navigate(int offset, bool forceSingleStep);
         void NavigateFolder(int offset);

@@ -27,6 +27,14 @@ namespace quick_image_viewer.Managers
         private readonly DispatcherQueue _dispatcherQueue;
         private CancellationTokenSource? _loadCts;
         private CancellationTokenSource? _navigateCts;
+        private FileSystemWatcher? _watcher;
+        private readonly object _pendingFilesLock = new object();
+        private readonly HashSet<string> _pendingAddedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private CancellationTokenSource? _debounceCts;
+        private string _watchedDirectory = string.Empty;
+        private bool _watchedIncludeSubfolders;
+        private HashSet<string>? _watchedExtensions;
+        private bool _disposed;
 
         public PlaylistManager(IViewerStateService state, ISettingsManager settings, INotificationService notification, IViewerCacheManager cacheManager)
         {
@@ -246,6 +254,7 @@ namespace quick_image_viewer.Managers
             _loadCts = new CancellationTokenSource();
             var token = _loadCts.Token;
 
+            StopDirectoryWatcher();
             _state.CurrentDirectory = path;
             _state.IsSearchingFolder = true;
             _state.Playlist.Clear();
@@ -290,6 +299,8 @@ namespace quick_image_viewer.Managers
                 }
                 else
                 {
+                    StartDirectoryWatcher(path, includeSubfolders);
+
                     // For fast preloaded loads, give a tiny buffer for UI signals to propagate before hiding overlay
                     _ = Task.Run(async () =>
                     {
@@ -309,6 +320,7 @@ namespace quick_image_viewer.Managers
             }
             else
             {
+                StartDirectoryWatcher(path, includeSubfolders);
                 _state.IsSearchingFolder = false;
                 WeakReferenceMessenger.Default.Send(new FocusRequestMessage());
             }
@@ -373,6 +385,7 @@ namespace quick_image_viewer.Managers
                     UpdatePlaylist(accumulatedFiles, _state.CurrentImagePath, true);
                     WeakReferenceMessenger.Default.Send(new PlaylistUpdatedMessage(false));
 
+                    StartDirectoryWatcher(path, includeSubfolders);
                     _state.IsSearchingFolder = false;
                     WeakReferenceMessenger.Default.Send(new FocusRequestMessage());
                 });
@@ -405,6 +418,233 @@ namespace quick_image_viewer.Managers
                 _state.Playlist[index] = newPath;
                 WeakReferenceMessenger.Default.Send(new PlaylistUpdatedMessage(false));
             }
+        }
+
+        private void StartDirectoryWatcher(string path, bool includeSubfolders)
+        {
+            if (_disposed) return;
+
+            StopDirectoryWatcher();
+
+            var extensionsSnapshot = _settings.EnabledExtensions != null
+                ? new HashSet<string>(_settings.EnabledExtensions, StringComparer.OrdinalIgnoreCase)
+                : null;
+
+            if (string.IsNullOrEmpty(path) ||
+                ArchiveManager.IsArchive(path, extensionsSnapshot) ||
+                PdfManager.IsPdfPath(path) ||
+                !Directory.Exists(path))
+            {
+                return;
+            }
+
+            try
+            {
+                _watchedDirectory = path;
+                _watchedIncludeSubfolders = includeSubfolders;
+                _watchedExtensions = extensionsSnapshot;
+
+                var watcher = new FileSystemWatcher(path)
+                {
+                    IncludeSubdirectories = includeSubfolders,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime,
+                    EnableRaisingEvents = true
+                };
+                watcher.Created += OnWatcherCreated;
+                watcher.Renamed += OnWatcherRenamed;
+                watcher.Error += OnWatcherError;
+
+                _watcher = watcher;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("PlaylistManager", $"Failed to start directory watcher for '{path}'", ex);
+                StopDirectoryWatcher();
+            }
+        }
+
+        private void StopDirectoryWatcher()
+        {
+            if (_watcher != null)
+            {
+                _watcher.EnableRaisingEvents = false;
+                _watcher.Created -= OnWatcherCreated;
+                _watcher.Renamed -= OnWatcherRenamed;
+                _watcher.Error -= OnWatcherError;
+                _watcher.Dispose();
+                _watcher = null;
+            }
+
+            lock (_pendingFilesLock)
+            {
+                _debounceCts?.Cancel();
+                _debounceCts?.Dispose();
+                _debounceCts = null;
+                _pendingAddedFiles.Clear();
+            }
+
+            _watchedDirectory = string.Empty;
+            _watchedIncludeSubfolders = false;
+            _watchedExtensions = null;
+        }
+
+        private void OnWatcherCreated(object sender, FileSystemEventArgs e)
+        {
+            EnqueueAddedFile(e.FullPath);
+        }
+
+        private void OnWatcherRenamed(object sender, RenamedEventArgs e)
+        {
+            EnqueueAddedFile(e.FullPath);
+        }
+
+        private void OnWatcherError(object sender, ErrorEventArgs e)
+        {
+            AppLog.Warn("PlaylistManager", "Directory watcher error occurred", e.GetException());
+
+            string watchedDir = _watchedDirectory;
+            bool includeSubfolders = _watchedIncludeSubfolders;
+
+            _dispatcherQueue.TryEnqueue(() =>
+            {
+                if (_disposed) return;
+                if (!string.IsNullOrEmpty(watchedDir) &&
+                    string.Equals(_state.CurrentDirectory, watchedDir, StringComparison.OrdinalIgnoreCase) &&
+                    Directory.Exists(watchedDir))
+                {
+                    StartDirectoryWatcher(watchedDir, includeSubfolders);
+                }
+                else
+                {
+                    StopDirectoryWatcher();
+                }
+            });
+        }
+
+        private void EnqueueAddedFile(string fullPath)
+        {
+            if (_disposed || string.IsNullOrEmpty(fullPath)) return;
+
+            string ext = Path.GetExtension(fullPath);
+            if (!FolderDiscoveryService.IsSupportedExtension(ext, _watchedExtensions)) return;
+
+            CancellationToken debounceToken;
+            lock (_pendingFilesLock)
+            {
+                if (_disposed) return;
+
+                _pendingAddedFiles.Add(fullPath);
+                _debounceCts?.Cancel();
+                _debounceCts?.Dispose();
+                _debounceCts = new CancellationTokenSource();
+                debounceToken = _debounceCts.Token;
+            }
+
+            _ = DebounceAndProcessPendingFilesAsync(debounceToken);
+        }
+
+        private async Task DebounceAndProcessPendingFilesAsync(CancellationToken token)
+        {
+            try
+            {
+                await Task.Delay(350, token);
+                await ProcessPendingFilesAsync(token);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                AppLog.Error("PlaylistManager", "DebounceAndProcessPendingFilesAsync failed", ex);
+            }
+        }
+
+        private async Task ProcessPendingFilesAsync(CancellationToken token)
+        {
+            List<string> candidates;
+            string watchedDir;
+            HashSet<string>? allowedExtensions;
+
+            lock (_pendingFilesLock)
+            {
+                if (token.IsCancellationRequested || _pendingAddedFiles.Count == 0) return;
+                candidates = _pendingAddedFiles.ToList();
+                _pendingAddedFiles.Clear();
+                watchedDir = _watchedDirectory;
+                allowedExtensions = _watchedExtensions;
+            }
+
+            var resolvedPaths = new List<string>();
+            foreach (var filePath in candidates)
+            {
+                if (token.IsCancellationRequested) return;
+
+                try
+                {
+                    if (!File.Exists(filePath)) continue;
+                    if (!FolderDiscoveryService.IsSupportedExtension(Path.GetExtension(filePath), allowedExtensions)) continue;
+
+                    if (filePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int count = await PdfManager.GetPageCountAsync(filePath);
+                        for (int i = 0; i < count; i++)
+                        {
+                            resolvedPaths.Add(PdfManager.CreateVirtualPath(filePath, i));
+                        }
+                    }
+                    else
+                    {
+                        resolvedPaths.Add(filePath);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("PlaylistManager", $"Failed to process added file '{filePath}'", ex);
+                }
+            }
+
+            if (resolvedPaths.Count == 0 || token.IsCancellationRequested) return;
+
+            _dispatcherQueue.TryEnqueue(() =>
+            {
+                if (token.IsCancellationRequested || _disposed) return;
+                if (string.IsNullOrEmpty(watchedDir) ||
+                    !string.Equals(_state.CurrentDirectory, watchedDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                var existing = new HashSet<string>(_state.Playlist, StringComparer.OrdinalIgnoreCase);
+                var newItems = resolvedPaths.Where(p => existing.Add(p)).ToList();
+                if (newItems.Count == 0) return;
+
+                bool wasEmpty = _state.Playlist.Count == 0;
+                var merged = _state.Playlist.Concat(newItems)
+                    .OrderBy(f => f, new NaturalStringComparer())
+                    .ToList();
+
+                UpdatePlaylist(merged, _state.CurrentImagePath, true);
+                WeakReferenceMessenger.Default.Send(new PlaylistUpdatedMessage(false));
+
+                if (!_state.IsGridMode && !wasEmpty && _state.CurrentIndex >= 0)
+                {
+                    _ = _cacheManager.PreloadAroundAsync(_state.CurrentIndex, _state.Playlist.ToList(), _settings.MangaSplitCount);
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+
+            StopDirectoryWatcher();
+            _loadCts?.Cancel();
+            _loadCts?.Dispose();
+            _loadCts = null;
+            _navigateCts?.Cancel();
+            _navigateCts?.Dispose();
+            _navigateCts = null;
+
+            WeakReferenceMessenger.Default.UnregisterAll(this);
         }
     }
 }
