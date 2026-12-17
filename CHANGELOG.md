@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## v1.5.15 - 2026-12-17
+
+- **Video Playback & Anime4K Support**:
+  - [Feature] Implemented Anime4K upscaling/effect processing (`Anime4KEffect`) with settings UI integration (`SettingsOverlay`, `SettingsManager`).
+  - [Feature] Enhanced `VideoPlayerControl` with FFmpeg frame-serving capabilities and improved video playback infrastructure.
+- **Stability & Dependencies**:
+  - [Fix] Added bounds checking in `ViewerManager` (`InvalidatePage` and layout update methods) to prevent out-of-range errors.
+  - [Refactor] Added `IDisposable` support to `IPlaylistManager` / `PlaylistManager` and managed resource disposal in `MainWindow`.
+  - [Chore] Updated `Magick.NET-Q8-AnyCPU` to 15.1.2.
+
 ## v1.5.14 - 2026-05-26
 
 - **MVVM Overhaul & Architecture Modularization**:

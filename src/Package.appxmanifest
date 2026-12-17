@@ -12,7 +12,7 @@
   <Identity
     Name="5A5F4AA2.grid-image-viewer"
     Publisher="CN=2ABC7F34-7AF6-4C95-8D60-39CD8D415607"
-    Version="1.5.14.0" />
+    Version="1.5.15.0" />
 
   <mp:PhoneIdentity PhoneProductId="233838d5-f8c2-4c49-87bd-470dc159fa0d" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
