@@ -14,6 +14,12 @@ namespace quick_image_viewer.Helpers
         private readonly object _stateLock = new();
         private SKImage? _displayImage;
         private SKBitmap? _lastImageBitmap;
+        private int _generation;
+        private SKRect _lastDrawRect;
+        private int _lastCanvasWidth;
+        private int _lastCanvasHeight;
+        private int _lastImageWidth;
+        private int _lastImageHeight;
 
         public SKData? Data { get; internal set; }
         public SKCodec? Codec { get; internal set; }
@@ -84,8 +90,35 @@ namespace quick_image_viewer.Helpers
                 }
                 if (token.IsCancellationRequested) { codec.Dispose(); data.Dispose(); return; }
 
-                var bitmap = new SKBitmap(codec.Info);
                 int frameCount = codec.FrameCount;
+                SKBitmap? bitmap;
+
+                if (frameCount <= 1)
+                {
+                    bitmap = SKBitmap.Decode(codec);
+                    if (bitmap == null)
+                    {
+                        codec.Dispose();
+                        data.Dispose();
+                        return;
+                    }
+                }
+                else
+                {
+                    bitmap = new SKBitmap(codec.Info);
+                    // For animated images, decode the first frame.
+                    var imageInfo = new SKImageInfo(codec.Info.Width, codec.Info.Height, codec.Info.ColorType, codec.Info.AlphaType);
+                    var options = new SKCodecOptions { FrameIndex = 0 };
+                    codec.GetPixels(imageInfo, bitmap.GetPixels(), options);
+                }
+
+                Codec?.Dispose();
+                Data?.Dispose();
+                Bitmap?.Dispose();
+                _displayImage?.Dispose();
+                _displayImage = null;
+                _lastImageBitmap = null;
+                _generation++;
 
                 Data = data;
                 Codec = codec;
@@ -94,21 +127,11 @@ namespace quick_image_viewer.Helpers
 
                 if (frameCount <= 1)
                 {
-                    var decoded = SKBitmap.Decode(codec);
-                    if (decoded != null)
-                    {
-                        Bitmap = decoded;
-                    }
                     CurrentFrame = 0;
                     PriorFrame = -1;
                 }
                 else
                 {
-                    // For animated images, decode the first frame.
-                    var imageInfo = new SKImageInfo(codec.Info.Width, codec.Info.Height, codec.Info.ColorType, codec.Info.AlphaType);
-                    var options = new SKCodecOptions { FrameIndex = 0 };
-                    codec.GetPixels(imageInfo, bitmap.GetPixels(), options);
-
                     CurrentFrame = 0;
                     PriorFrame = 0;
                     CurrentFrameDuration = codec.FrameInfo[0].Duration > 0 ? codec.FrameInfo[0].Duration : 100;
@@ -118,44 +141,163 @@ namespace quick_image_viewer.Helpers
                 var targetBitmap = EditedBitmap ?? Bitmap;
                 if (targetBitmap != null)
                 {
-                    _displayImage?.Dispose();
                     _displayImage = SKImage.FromBitmap(targetBitmap);
                     _lastImageBitmap = targetBitmap;
                 }
             }
         }
 
-        /// <summary>
-        /// Advances the animation by one frame and returns the next frame's duration (ms).
-        /// Decoding is done here to reduce Paint load and smooth out animations.
-        /// </summary>
-        private bool _isDecodingFrame = false;
+        public void TransferFrom(PageRenderer source, string filePath)
+        {
+            lock (_stateLock)
+            {
+                lock (source._stateLock)
+                {
+                    Codec?.Dispose();
+                    Data?.Dispose();
+                    Bitmap?.Dispose();
+                    _displayImage?.Dispose();
+
+                    Data = source.Data;
+                    Codec = source.Codec;
+                    Bitmap = source.Bitmap;
+                    _displayImage = source._displayImage;
+                    _lastImageBitmap = source._lastImageBitmap;
+                    _editedBitmap = null;
+                    CurrentFilePath = filePath;
+                    FrameCount = source.FrameCount;
+                    CurrentFrame = source.CurrentFrame;
+                    PriorFrame = source.PriorFrame;
+                    CurrentFrameDuration = source.CurrentFrameDuration;
+                    _panInitialized = false;
+                    _generation++;
+
+                    source.Data = null;
+                    source.Codec = null;
+                    source.Bitmap = null;
+                    source._displayImage = null;
+                    source._lastImageBitmap = null;
+                    source.FrameCount = 0;
+                    source.CurrentFrame = -1;
+                    source.PriorFrame = -1;
+                }
+            }
+        }
+
+        public void AssignBitmap(SKBitmap bitmap, string filePath)
+        {
+            lock (_stateLock)
+            {
+                Codec?.Dispose(); Codec = null;
+                Data?.Dispose(); Data = null;
+                Bitmap?.Dispose();
+                _displayImage?.Dispose();
+
+                Bitmap = bitmap;
+                _editedBitmap = null;
+                _displayImage = SKImage.FromBitmap(bitmap);
+                _lastImageBitmap = bitmap;
+                CurrentFilePath = filePath;
+                FrameCount = 1;
+                CurrentFrame = 0;
+                PriorFrame = -1;
+                _panInitialized = false;
+                _generation++;
+            }
+        }
+
+        public double? GetContentAspectRatio()
+        {
+            lock (_stateLock)
+            {
+                var bmp = EditedBitmap ?? Bitmap;
+                if (bmp != null && bmp.Height > 0)
+                {
+                    return (double)bmp.Width / bmp.Height;
+                }
+                return null;
+            }
+        }
+
+        public bool TryMapControlRectToImageRect(Windows.Foundation.Rect controlRect, double controlWidth, double controlHeight, out SKRectI imageRect)
+        {
+            imageRect = SKRectI.Empty;
+            if (controlWidth <= 0 || controlHeight <= 0) return false;
+
+            lock (_stateLock)
+            {
+                if (_lastCanvasWidth <= 0 || _lastCanvasHeight <= 0 ||
+                    _lastImageWidth <= 0 || _lastImageHeight <= 0 ||
+                    _lastDrawRect.Width <= 0 || _lastDrawRect.Height <= 0)
+                {
+                    return false;
+                }
+
+                float scaleX = (float)(_lastCanvasWidth / controlWidth);
+                float scaleY = (float)(_lastCanvasHeight / controlHeight);
+
+                float selLeft = (float)controlRect.X * scaleX;
+                float selTop = (float)controlRect.Y * scaleY;
+                float selRight = (float)(controlRect.X + controlRect.Width) * scaleX;
+                float selBottom = (float)(controlRect.Y + controlRect.Height) * scaleY;
+
+                float interLeft = Math.Max(selLeft, _lastDrawRect.Left);
+                float interTop = Math.Max(selTop, _lastDrawRect.Top);
+                float interRight = Math.Min(selRight, _lastDrawRect.Right);
+                float interBottom = Math.Min(selBottom, _lastDrawRect.Bottom);
+
+                if (interRight <= interLeft || interBottom <= interTop) return false;
+
+                int x1 = Math.Clamp((int)Math.Round((interLeft - _lastDrawRect.Left) / _lastDrawRect.Width * _lastImageWidth), 0, _lastImageWidth);
+                int y1 = Math.Clamp((int)Math.Round((interTop - _lastDrawRect.Top) / _lastDrawRect.Height * _lastImageHeight), 0, _lastImageHeight);
+                int x2 = Math.Clamp((int)Math.Round((interRight - _lastDrawRect.Left) / _lastDrawRect.Width * _lastImageWidth), 0, _lastImageWidth);
+                int y2 = Math.Clamp((int)Math.Round((interBottom - _lastDrawRect.Top) / _lastDrawRect.Height * _lastImageHeight), 0, _lastImageHeight);
+
+                if (x2 <= x1 || y2 <= y1) return false;
+
+                imageRect = new SKRectI(x1, y1, x2, y2);
+                return true;
+            }
+        }
 
         /// <summary>
         /// Advances the animation by one frame and returns the next frame's duration (ms).
         /// Decoding is done on a background thread to keep UI responsive.
         /// </summary>
+        private int _isDecodingFrame = 0;
+
         public int AdvanceFrame()
         {
-            if (Codec == null || FrameCount <= 1 || Bitmap == null || _isDecodingFrame)
+            if (Interlocked.CompareExchange(ref _isDecodingFrame, 1, 0) != 0)
                 return CurrentFrameDuration > 0 ? CurrentFrameDuration : 100;
 
-            _isDecodingFrame = true;
-            int nextFrame = (CurrentFrame + 1) % FrameCount;
+            int nextFrame;
+            int duration;
+            int generation;
 
-            // We calculate the duration immediately to allow the timer to schedule the next tick.
-            var frameInfo = Codec.FrameInfo[nextFrame];
-            int duration = frameInfo.Duration > 0 ? frameInfo.Duration : 100;
-            CurrentFrameDuration = duration;
+            lock (_stateLock)
+            {
+                if (Codec == null || FrameCount <= 1 || Bitmap == null)
+                {
+                    Interlocked.Exchange(ref _isDecodingFrame, 0);
+                    return CurrentFrameDuration > 0 ? CurrentFrameDuration : 100;
+                }
+
+                nextFrame = (CurrentFrame + 1) % FrameCount;
+                var frameInfo = Codec.FrameInfo[nextFrame];
+                duration = frameInfo.Duration > 0 ? frameInfo.Duration : 100;
+                CurrentFrameDuration = duration;
+                generation = _generation;
+            }
 
             Task.Run(() =>
             {
+                SKImage? oldImage = null;
                 try
                 {
-                    SKImage? newImage = null;
                     lock (_stateLock)
                     {
-                        if (Codec == null || Bitmap == null) return;
+                        if (_generation != generation || Codec == null || Bitmap == null) return;
 
                         CurrentFrame = nextFrame;
                         var imageInfo = new SKImageInfo(Codec.Info.Width, Codec.Info.Height, Codec.Info.ColorType, Codec.Info.AlphaType);
@@ -175,19 +317,13 @@ namespace quick_image_viewer.Helpers
                         Codec.GetPixels(imageInfo, Bitmap.GetPixels(), options);
 
                         PriorFrame = CurrentFrame;
-                        newImage = SKImage.FromBitmap(Bitmap);
-                    }
-
-                    if (newImage != null)
-                    {
-                        SKImage? oldImage;
-                        lock (_stateLock)
+                        var newImage = SKImage.FromBitmap(Bitmap);
+                        if (newImage != null)
                         {
                             oldImage = _displayImage;
                             _displayImage = newImage;
                             _lastImageBitmap = Bitmap;
                         }
-                        oldImage?.Dispose();
                     }
                 }
                 catch (Exception ex)
@@ -196,7 +332,8 @@ namespace quick_image_viewer.Helpers
                 }
                 finally
                 {
-                    _isDecodingFrame = false;
+                    oldImage?.Dispose();
+                    Interlocked.Exchange(ref _isDecodingFrame, 0);
                 }
             });
 
@@ -208,7 +345,6 @@ namespace quick_image_viewer.Helpers
         /// </summary>
         public void Paint(SKCanvas canvas, SKImageInfo info, int horizontalAlignment, int verticalAlignment = 1)
         {
-            SKImage? imgToDraw = null;
             lock (_stateLock)
             {
                 var expectedBitmap = EditedBitmap ?? Bitmap;
@@ -218,119 +354,123 @@ namespace quick_image_viewer.Helpers
                     _displayImage = SKImage.FromBitmap(expectedBitmap);
                     _lastImageBitmap = expectedBitmap;
                 }
-                imgToDraw = _displayImage;
-            }
+                var imgToDraw = _displayImage;
 
-            if (imgToDraw != null)
-            {
-                float scale;
-                if (StretchMode == 3) // UniformToFill
-                    scale = Math.Max((float)info.Width / imgToDraw.Width, (float)info.Height / imgToDraw.Height);
-                else if (StretchMode == 2) // Uniform
-                    scale = Math.Min((float)info.Width / imgToDraw.Width, (float)info.Height / imgToDraw.Height);
-                else // None (Original)
-                    scale = 1.0f;
-
-                float x = 0;
-                float y = 0;
-
-                if (StretchMode == 3 && EnablePanAnimation)
+                if (imgToDraw != null)
                 {
-                    float diffX = imgToDraw.Width * scale - info.Width;
-                    float diffY = imgToDraw.Height * scale - info.Height;
+                    float scale;
+                    if (StretchMode == 3) // UniformToFill
+                        scale = Math.Max((float)info.Width / imgToDraw.Width, (float)info.Height / imgToDraw.Height);
+                    else if (StretchMode == 2) // Uniform
+                        scale = Math.Min((float)info.Width / imgToDraw.Width, (float)info.Height / imgToDraw.Height);
+                    else // None (Original)
+                        scale = 1.0f;
 
-                    bool canPanX = diffX > 0.5f;
-                    bool canPanY = diffY > 0.5f;
+                    float x = 0;
+                    float y = 0;
 
-                    if (canPanX || canPanY)
+                    if (StretchMode == 3 && EnablePanAnimation)
                     {
-                        if (!_panInitialized)
+                        float diffX = imgToDraw.Width * scale - info.Width;
+                        float diffY = imgToDraw.Height * scale - info.Height;
+
+                        bool canPanX = diffX > 0.5f;
+                        bool canPanY = diffY > 0.5f;
+
+                        if (canPanX || canPanY)
                         {
-                            _panStartX = (float)_panRand.NextDouble();
-                            _panStartY = (float)_panRand.NextDouble();
-                            _panEndX = (float)_panRand.NextDouble();
-                            _panEndY = (float)_panRand.NextDouble();
-                            _panStartTime = DateTime.Now;
-                            _panDurationMs = (8000 + _panRand.NextDouble() * 7000) / PanAnimationSpeed; // 8 to 15 seconds divided by speed multiplier
-                            _panInitialized = true;
+                            if (!_panInitialized)
+                            {
+                                _panStartX = (float)_panRand.NextDouble();
+                                _panStartY = (float)_panRand.NextDouble();
+                                _panEndX = (float)_panRand.NextDouble();
+                                _panEndY = (float)_panRand.NextDouble();
+                                _panStartTime = DateTime.Now;
+                                _panDurationMs = (8000 + _panRand.NextDouble() * 7000) / PanAnimationSpeed;
+                                _panInitialized = true;
+                            }
+
+                            double elapsed = (DateTime.Now - _panStartTime).TotalMilliseconds;
+                            double t = elapsed / _panDurationMs;
+
+                            if (t >= 1.0)
+                            {
+                                _panStartX = _panEndX;
+                                _panStartY = _panEndY;
+                                _panEndX = (float)_panRand.NextDouble();
+                                _panEndY = (float)_panRand.NextDouble();
+                                _panStartTime = DateTime.Now;
+                                _panDurationMs = (8000 + _panRand.NextDouble() * 7000) / PanAnimationSpeed;
+                                t = 0.0;
+                            }
+
+                            double easedT = t;
+
+                            float curX = _panStartX + (float)(easedT * (_panEndX - _panStartX));
+                            float curY = _panStartY + (float)(easedT * (_panEndY - _panStartY));
+
+                            x = canPanX ? -diffX * curX : -diffX * 0.5f;
+                            y = canPanY ? -diffY * curY : -diffY * 0.5f;
                         }
-
-                        double elapsed = (DateTime.Now - _panStartTime).TotalMilliseconds;
-                        double t = elapsed / _panDurationMs;
-
-                        if (t >= 1.0)
+                        else
                         {
-                            _panStartX = _panEndX;
-                            _panStartY = _panEndY;
-                            _panEndX = (float)_panRand.NextDouble();
-                            _panEndY = (float)_panRand.NextDouble();
-                            _panStartTime = DateTime.Now;
-                            _panDurationMs = (8000 + _panRand.NextDouble() * 7000) / PanAnimationSpeed;
-                            t = 0.0;
+                            x = (info.Width - imgToDraw.Width * scale) / 2;
+                            y = (info.Height - imgToDraw.Height * scale) / 2;
                         }
-
-                        // Linear interpolation to keep moving without pauses at the ends
-                        double easedT = t;
-
-                        float curX = _panStartX + (float)(easedT * (_panEndX - _panStartX));
-                        float curY = _panStartY + (float)(easedT * (_panEndY - _panStartY));
-
-                        x = canPanX ? -diffX * curX : -diffX * 0.5f;
-                        y = canPanY ? -diffY * curY : -diffY * 0.5f;
                     }
                     else
                     {
                         x = (info.Width - imgToDraw.Width * scale) / 2;
+                        if (StretchMode != 3) // Not Cover
+                        {
+                            if (horizontalAlignment == 0) x = 0;
+                            else if (horizontalAlignment == 2) x = info.Width - imgToDraw.Width * scale;
+                        }
+
                         y = (info.Height - imgToDraw.Height * scale) / 2;
+                        if (StretchMode != 3) // Not Cover
+                        {
+                            if (verticalAlignment == 0) y = 0;
+                            else if (verticalAlignment == 2) y = info.Height - imgToDraw.Height * scale;
+                        }
                     }
-                }
-                else
-                {
-                    x = (info.Width - imgToDraw.Width * scale) / 2;
-                    if (StretchMode != 3) // Not Cover
+
+                    var destRect = new SKRect(x, y, x + imgToDraw.Width * scale, y + imgToDraw.Height * scale);
+                    _lastDrawRect = destRect;
+                    _lastCanvasWidth = info.Width;
+                    _lastCanvasHeight = info.Height;
+                    _lastImageWidth = imgToDraw.Width;
+                    _lastImageHeight = imgToDraw.Height;
+
+                    var sampling = (scale != 1.0f && UseHighQualityScaling)
+                        ? new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear)
+                        : new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
+
+                    using var paint = new SKPaint();
+                    SKShader? effectShader = null;
+                    if (EnableAnime4K)
                     {
-                        if (horizontalAlignment == 0) x = 0;
-                        else if (horizontalAlignment == 2) x = info.Width - imgToDraw.Width * scale;
+                        effectShader = Anime4KEffect.CreateShader(imgToDraw, (float)Anime4KStrength);
+                        if (effectShader != null)
+                        {
+                            paint.Shader = effectShader;
+                        }
                     }
 
-                    y = (info.Height - imgToDraw.Height * scale) / 2;
-                    if (StretchMode != 3) // Not Cover
-                    {
-                        if (verticalAlignment == 0) y = 0;
-                        else if (verticalAlignment == 2) y = info.Height - imgToDraw.Height * scale;
-                    }
-                }
-
-                var destRect = new SKRect(x, y, x + imgToDraw.Width * scale, y + imgToDraw.Height * scale);
-
-                var sampling = (scale != 1.0f && UseHighQualityScaling)
-                    ? new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear)
-                    : new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
-
-                using var paint = new SKPaint();
-                SKShader? effectShader = null;
-                if (EnableAnime4K)
-                {
-                    effectShader = Anime4KEffect.CreateShader(imgToDraw, (float)Anime4KStrength);
                     if (effectShader != null)
                     {
-                        paint.Shader = effectShader;
+                        canvas.Save();
+                        canvas.Translate(destRect.Left, destRect.Top);
+                        canvas.Scale(scale);
+                        canvas.DrawRect(new SKRect(0, 0, imgToDraw.Width, imgToDraw.Height), paint);
+                        canvas.Restore();
                     }
+                    else
+                    {
+                        canvas.DrawImage(imgToDraw, destRect, sampling, paint);
+                    }
+                    effectShader?.Dispose();
                 }
-
-                if (effectShader != null)
-                {
-                    canvas.Save();
-                    canvas.Translate(destRect.Left, destRect.Top);
-                    canvas.Scale(scale);
-                    canvas.DrawRect(new SKRect(0, 0, imgToDraw.Width, imgToDraw.Height), paint);
-                    canvas.Restore();
-                }
-                else
-                {
-                    canvas.DrawImage(imgToDraw, destRect, sampling, paint);
-                }
-                effectShader?.Dispose();
             }
         }
 
@@ -365,6 +505,12 @@ namespace quick_image_viewer.Helpers
                 CurrentFrame = -1;
                 PriorFrame = -1;
                 _panInitialized = false;
+                _lastDrawRect = SKRect.Empty;
+                _lastCanvasWidth = 0;
+                _lastCanvasHeight = 0;
+                _lastImageWidth = 0;
+                _lastImageHeight = 0;
+                _generation++;
             }
         }
 

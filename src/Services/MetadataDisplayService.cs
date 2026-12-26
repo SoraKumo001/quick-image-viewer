@@ -67,6 +67,7 @@ namespace quick_image_viewer.Services
 
                 int index = _window.CurrentIndex + _focusedPageIndex;
                 if (index >= _window.Playlist.Count) index = _window.CurrentIndex;
+                if (index < 0 || index >= _window.Playlist.Count) return;
 
                 UpdateFocusBorders();
 
@@ -96,7 +97,8 @@ namespace quick_image_viewer.Services
                 if (!_window.ViewModel.Viewer.IsMetadataVisible || _window.Playlist.Count == 0) return;
                 int currentIndexAtReturn = _window.CurrentIndex + _focusedPageIndex;
                 if (currentIndexAtReturn >= _window.Playlist.Count) currentIndexAtReturn = _window.CurrentIndex;
-                if (index != currentIndexAtReturn) return;
+                if (currentIndexAtReturn < 0 || currentIndexAtReturn >= _window.Playlist.Count) return;
+                if (index != currentIndexAtReturn || !string.Equals(_window.Playlist[currentIndexAtReturn], filePath, StringComparison.OrdinalIgnoreCase)) return;
 
                 _window.TxtMetaFileName.Text = meta.FileName;
                 _window.TxtMetaDimensions.Text = meta.Dimensions;

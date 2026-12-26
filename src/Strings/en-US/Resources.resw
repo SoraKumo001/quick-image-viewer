@@ -328,7 +328,7 @@
   <data name="KeyBinding_ToggleStretchMode" xml:space="preserve">
     <value>Toggle Stretch Mode</value>
   </data>
-  <data name="KeyBinding_ResetAll" xml:space="preserve">
+  <data name="KeyBinding_ResetAll.Content" xml:space="preserve">
     <value>Reset to Defaults</value>
   </data>
   <data name="KeyBinding_PressShortcut" xml:space="preserve">
@@ -715,6 +715,24 @@
   </data>
   <data name="KeyBinding_ToggleReadingDirection" xml:space="preserve">
     <value>Toggle Reading Direction</value>
+  </data>
+  <data name="KeyBinding_ToggleAnime4K" xml:space="preserve">
+    <value>Toggle Anime4K</value>
+  </data>
+  <data name="Resize_Title.Text" xml:space="preserve">
+    <value>Resize Image</value>
+  </data>
+  <data name="Resize_Width.Header" xml:space="preserve">
+    <value>Width</value>
+  </data>
+  <data name="Resize_Height.Header" xml:space="preserve">
+    <value>Height</value>
+  </data>
+  <data name="Resize_Cancel.Content" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="Resize_Apply.Content" xml:space="preserve">
+    <value>Resize</value>
   </data>
 </root>
 

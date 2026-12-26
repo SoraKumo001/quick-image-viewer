@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml.Controls;
+using quick_image_viewer.Helpers;
 using quick_image_viewer.Interfaces;
 using quick_image_viewer.Managers;
 using System;
@@ -20,7 +21,8 @@ namespace quick_image_viewer.Services
 
         public async Task HandleDeleteFileAsync(string path)
         {
-            if (string.IsNullOrEmpty(path) || ArchiveManager.IsArchivePath(path)) return;
+            if (string.IsNullOrEmpty(path) || ArchiveManager.IsArchivePath(path) || PdfManager.IsVirtualPath(path)) return;
+            if (_window.IsDialogOpen) return;
 
             var dialog = new ContentDialog
             {
@@ -32,9 +34,21 @@ namespace quick_image_viewer.Services
                 XamlRoot = _window.Content?.XamlRoot
             };
 
+            ContentDialogResult result;
             _window.IsDialogOpen = true;
-            var result = await dialog.ShowAsync();
-            _window.IsDialogOpen = false;
+            try
+            {
+                result = await dialog.ShowAsync();
+            }
+            catch (Exception ex)
+            {
+                Common.AppLog.Error("FileOperationService", "Delete dialog failed", ex);
+                return;
+            }
+            finally
+            {
+                _window.IsDialogOpen = false;
+            }
 
             if (result == ContentDialogResult.Primary)
             {
@@ -44,6 +58,8 @@ namespace quick_image_viewer.Services
                     {
                         await _window.ViewerManager.ReleaseFileResourcesAsync(path);
                         await DeleteFileWithRetryAsync(path);
+                        _window.ImageEditService.ClearEdits(path);
+                        ImageProcessor.InvalidateSizeCache(path);
                         _window.PlaylistManager.RemoveFromPlaylist(path);
                         _window.ShowNotification(_settings.GetString("Notification_FileDeleted"));
                     }
@@ -77,9 +93,32 @@ namespace quick_image_viewer.Services
             }
         }
 
+        private static async Task MoveFileWithRetryAsync(string sourcePath, string destPath)
+        {
+            const int maxAttempts = 5;
+
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    System.IO.File.Move(sourcePath, destPath);
+                    return;
+                }
+                catch (IOException) when (attempt < maxAttempts)
+                {
+                    await Task.Delay(100);
+                }
+                catch (UnauthorizedAccessException) when (attempt < maxAttempts)
+                {
+                    await Task.Delay(100);
+                }
+            }
+        }
+
         public async Task HandleRenameFileAsync(string path)
         {
-            if (string.IsNullOrEmpty(path) || ArchiveManager.IsArchivePath(path)) return;
+            if (string.IsNullOrEmpty(path) || ArchiveManager.IsArchivePath(path) || PdfManager.IsVirtualPath(path)) return;
+            if (_window.IsDialogOpen) return;
 
             var textBox = new TextBox
             {
@@ -99,9 +138,21 @@ namespace quick_image_viewer.Services
                 XamlRoot = _window.Content?.XamlRoot
             };
 
+            ContentDialogResult result;
             _window.IsDialogOpen = true;
-            var result = await dialog.ShowAsync();
-            _window.IsDialogOpen = false;
+            try
+            {
+                result = await dialog.ShowAsync();
+            }
+            catch (Exception ex)
+            {
+                Common.AppLog.Error("FileOperationService", "Rename dialog failed", ex);
+                return;
+            }
+            finally
+            {
+                _window.IsDialogOpen = false;
+            }
 
             if (result == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(textBox.Text))
             {
@@ -116,7 +167,9 @@ namespace quick_image_viewer.Services
 
                     if (System.IO.File.Exists(path))
                     {
-                        System.IO.File.Move(path, newPath);
+                        await _window.ViewerManager.ReleaseFileResourcesAsync(path);
+                        await MoveFileWithRetryAsync(path, newPath);
+                        ImageProcessor.InvalidateSizeCache(path);
                         _window.ImageEditService.RenameSession(path, newPath);
                         _window.ViewerManager.ReplacePath(path, newPath);
                         _window.PlaylistManager.ReplaceInPlaylist(path, newPath);
@@ -132,7 +185,7 @@ namespace quick_image_viewer.Services
 
         public async Task HandleMoveFileAsync(string path)
         {
-            if (string.IsNullOrEmpty(path) || ArchiveManager.IsArchivePath(path)) return;
+            if (string.IsNullOrEmpty(path) || ArchiveManager.IsArchivePath(path) || PdfManager.IsVirtualPath(path)) return;
 
             var picker = new Windows.Storage.Pickers.FolderPicker();
             WinRT.Interop.InitializeWithWindow.Initialize(picker, _window.WindowHandle);
@@ -147,9 +200,17 @@ namespace quick_image_viewer.Services
                     string fileName = System.IO.Path.GetFileName(path);
                     string destPath = System.IO.Path.Combine(folder.Path, fileName);
 
+                    if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+
                     if (System.IO.File.Exists(path))
                     {
-                        System.IO.File.Move(path, destPath);
+                        await _window.ViewerManager.ReleaseFileResourcesAsync(path);
+                        await MoveFileWithRetryAsync(path, destPath);
+                        _window.ImageEditService.ClearEdits(path);
+                        ImageProcessor.InvalidateSizeCache(path);
                         _window.PlaylistManager.RemoveFromPlaylist(path);
                         _window.ShowNotification(_settings.GetString("Notification_Moved"));
                     }

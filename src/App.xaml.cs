@@ -184,7 +184,7 @@ namespace quick_image_viewer
         {
             if (_window == null) return;
 
-            if (ArchiveManager.IsArchive(filePath) || PdfManager.IsPdfPath(filePath))
+            if (System.IO.Directory.Exists(filePath) || ArchiveManager.IsArchive(filePath) || PdfManager.IsPdfPath(filePath))
             {
                 _window.LoadDirectory(filePath);
             }
@@ -195,4 +195,3 @@ namespace quick_image_viewer
         }
     }
 }
-

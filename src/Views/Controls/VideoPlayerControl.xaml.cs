@@ -67,6 +67,7 @@ namespace quick_image_viewer.Views.Controls
                     var oldPlayer = _internalMediaPlayer.MediaPlayer;
                     if (oldPlayer != null)
                     {
+                        _internalMediaPlayer.SetMediaPlayer(null);
                         DetachMediaPlayer(oldPlayer);
                     }
                     _internalMediaPlayer.Source = null;
@@ -104,6 +105,7 @@ namespace quick_image_viewer.Views.Controls
             try { player.VideoFrameAvailable -= OnVideoFrameAvailable; } catch (Exception ex) { AppLog.Error("VideoPlayerControl", "Detach VideoFrameAvailable failed: ", ex); }
             try { player.Pause(); } catch (Exception ex) { AppLog.Error("VideoPlayerControl", "Pause during detach failed: ", ex); }
             try { player.Source = null; } catch (Exception ex) { AppLog.Error("VideoPlayerControl", "Clear source during detach failed: ", ex); }
+            try { player.Dispose(); } catch (Exception ex) { AppLog.Error("VideoPlayerControl", "Dispose during detach failed: ", ex); }
 
             _onMediaOpenedHandler = null;
             _onMediaFailedHandler = null;
@@ -124,6 +126,7 @@ namespace quick_image_viewer.Views.Controls
             var oldPlayer = _internalMediaPlayer.MediaPlayer;
             if (oldPlayer != null)
             {
+                _internalMediaPlayer.SetMediaPlayer(null);
                 DetachMediaPlayer(oldPlayer);
             }
 
@@ -148,6 +151,10 @@ namespace quick_image_viewer.Views.Controls
         private Stream? _ffmpegArchiveStream;
         private IRandomAccessStream? _ffmpegArchiveRandomAccessStream;
         private CancellationTokenSource? _ffmpegFrameCts;
+        private readonly SemaphoreSlim _ffmpegLifecycleLock = new(1, 1);
+        private readonly SemaphoreSlim _ffmpegGrabberLock = new(1, 1);
+        private double _cachedViewWidth;
+        private double _cachedViewHeight;
         private Task? _ffmpegFrameLoopTask;
         private bool _ffmpegFrameTypeLogged = false;
         private int _ffmpegLoopState = 0; // 0: stopped, 1: starting, 2: running
@@ -266,6 +273,8 @@ namespace quick_image_viewer.Views.Controls
             };
 
             this.SizeChanged += VideoPlayerControl_SizeChanged;
+            TimelineSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(TimelineSlider_PointerPressed), true);
+            TimelineSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(TimelineSlider_PointerReleased), true);
             this.Loaded += (s, e) =>
             {
                 if (_internalMediaPlayer == null)
@@ -287,6 +296,8 @@ namespace quick_image_viewer.Views.Controls
         {
             _pendingWidth = e.NewSize.Width;
             _pendingHeight = e.NewSize.Height;
+            Volatile.Write(ref _cachedViewWidth, e.NewSize.Width);
+            Volatile.Write(ref _cachedViewHeight, e.NewSize.Height);
             UpdateVideoVisualSize(_pendingStretch, _pendingHAlign, _pendingVAlign, _pendingWidth, _pendingHeight);
             QueueVideoVisualSizeUpdateAfterLayout();
             _resizeDebounceTimer.Stop();
@@ -700,7 +711,6 @@ namespace quick_image_viewer.Views.Controls
         private void DisableFrameServerBecauseUnsupported(MediaPlayer sender, string reason)
         {
             _frameServerCopyUnsupported = true;
-            StopFrameServerFallbackWatch();
 
             try { sender.VideoFrameAvailable -= OnVideoFrameAvailable; }
             catch (Exception ex) { AppLog.Error("VideoPlayerControl", "Disable unsupported frame server detach failed", ex); }
@@ -708,20 +718,26 @@ namespace quick_image_viewer.Views.Controls
             try { sender.IsVideoFrameServerEnabled = false; }
             catch (Exception ex) { AppLog.Error("VideoPlayerControl", "Disable unsupported frame server switch failed", ex); }
 
-            if (_internalMediaPlayer != null)
-            {
-                _internalMediaPlayer.Visibility = Visibility.Visible;
-                _internalMediaPlayer.Opacity = 1.0;
-            }
-            MediaPlayerContainer.Visibility = Visibility.Visible;
-
             AppLog.Warn("VideoPlayerControl", $"Anime4K video frame-server disabled: {reason}");
-            DispatcherQueue.TryEnqueue(() => InvalidateCanvasRequested?.Invoke());
 
-            if (_settings.EnableAnime4K)
+            DispatcherQueue.TryEnqueue(() =>
             {
-                EnsureFfmpegFrameLoopStarted();
-            }
+                StopFrameServerFallbackWatch();
+
+                if (_internalMediaPlayer != null)
+                {
+                    _internalMediaPlayer.Visibility = Visibility.Visible;
+                    _internalMediaPlayer.Opacity = 1.0;
+                }
+                MediaPlayerContainer.Visibility = Visibility.Visible;
+
+                InvalidateCanvasRequested?.Invoke();
+
+                if (_settings.EnableAnime4K)
+                {
+                    EnsureFfmpegFrameLoopStarted();
+                }
+            });
         }
 
         private void EnsureFfmpegFrameLoopStarted()
@@ -735,77 +751,117 @@ namespace quick_image_viewer.Views.Controls
 
         private async Task StartFfmpegFrameLoopAsync(string path, long generation)
         {
-            StopFfmpegFrameLoop(resetGeneration: false);
-            _ffmpegFrameCts = new CancellationTokenSource();
-            var token = _ffmpegFrameCts.Token;
-
+            bool started = false;
+            await _ffmpegLifecycleLock.WaitAsync();
             try
             {
-                if (generation != Interlocked.Read(ref _ffmpegLoopGeneration))
-                {
-                    Interlocked.Exchange(ref _ffmpegLoopState, 0);
-                    return;
-                }
-
-                if (ArchiveManager.IsArchivePath(path))
-                {
-                    var (arc, entry) = ArchiveManager.SplitArchivePath(path);
-                    _ffmpegArchiveStream = ArchiveManager.GetEntryStream(arc, entry);
-                    if (_ffmpegArchiveStream == null) return;
-                    _ffmpegArchiveRandomAccessStream = _ffmpegArchiveStream.AsRandomAccessStream();
-                    _ffmpegFrameGrabber = await FrameGrabber.CreateFromStreamAsync(_ffmpegArchiveRandomAccessStream);
-                }
-                else
-                {
-                    _ffmpegFrameGrabber = await FrameGrabber.CreateFromFileAsync(path);
-                }
-
-                if (_ffmpegFrameGrabber == null || token.IsCancellationRequested) return;
-                ConfigureFrameGrabberDecodeSize(_ffmpegFrameGrabber);
+                await StopFfmpegFrameLoopInternalAsync(resetGeneration: false);
 
                 if (generation != Interlocked.Read(ref _ffmpegLoopGeneration))
                 {
-                    Interlocked.Exchange(ref _ffmpegLoopState, 0);
                     return;
                 }
 
-                Interlocked.Exchange(ref _ffmpegLoopState, 2);
-                _ffmpegFrameLoopTask = Task.Run(async () =>
+                var cts = new CancellationTokenSource();
+                var token = cts.Token;
+
+                Stream? archiveStream = null;
+                IRandomAccessStream? archiveRas = null;
+                FrameGrabber? grabber = null;
+
+                try
                 {
-                    while (!token.IsCancellationRequested)
+                    if (ArchiveManager.IsArchivePath(path))
                     {
-                        try
+                        var (arc, entry) = ArchiveManager.SplitArchivePath(path);
+                        archiveStream = ArchiveManager.GetEntryStream(arc, entry);
+                        if (archiveStream == null)
                         {
-                            var pos = await GetPlaybackPositionAsync(token);
-                            if (pos == null)
+                            cts.Dispose();
+                            return;
+                        }
+                        archiveRas = archiveStream.AsRandomAccessStream();
+                        grabber = await FrameGrabber.CreateFromStreamAsync(archiveRas);
+                    }
+                    else
+                    {
+                        grabber = await FrameGrabber.CreateFromFileAsync(path);
+                    }
+
+                    if (grabber == null || token.IsCancellationRequested || generation != Interlocked.Read(ref _ffmpegLoopGeneration))
+                    {
+                        (grabber as IDisposable)?.Dispose();
+                        archiveRas?.Dispose();
+                        archiveStream?.Dispose();
+                        cts.Dispose();
+                        return;
+                    }
+
+                    ConfigureFrameGrabberDecodeSize(grabber);
+
+                    _ffmpegFrameCts = cts;
+                    _ffmpegArchiveStream = archiveStream;
+                    _ffmpegArchiveRandomAccessStream = archiveRas;
+                    _ffmpegFrameGrabber = grabber;
+
+                    Interlocked.Exchange(ref _ffmpegLoopState, 2);
+                    started = true;
+
+                    _ffmpegFrameLoopTask = Task.Run(async () =>
+                    {
+                        while (!token.IsCancellationRequested)
+                        {
+                            try
                             {
-                                await Task.Delay(120, token);
-                                continue;
+                                var pos = await GetPlaybackPositionAsync(token);
+                                if (pos == null)
+                                {
+                                    await Task.Delay(120, token);
+                                    continue;
+                                }
+
+                                await ExtractAndPresentFrameAsync(pos.Value, token);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                break;
+                            }
+                            catch (Exception ex)
+                            {
+                                AppLog.Error(
+                                    "VideoPlayerControl",
+                                    $"FFmpeg frame loop iteration failed ({ex.GetType().FullName}, 0x{ex.HResult:X8})",
+                                    ex,
+                                    includeStackTrace: true);
                             }
 
-                            await ExtractAndPresentFrameAsync(pos.Value, token);
+                            try
+                            {
+                                await Task.Delay(80, token);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                break;
+                            }
                         }
-                        catch (OperationCanceledException)
-                        {
-                            break;
-                        }
-                        catch (Exception ex)
-                        {
-                            AppLog.Error(
-                                "VideoPlayerControl",
-                                $"FFmpeg frame loop iteration failed ({ex.GetType().FullName}, 0x{ex.HResult:X8})",
-                                ex,
-                                includeStackTrace: true);
-                        }
-
-                        await Task.Delay(80, token);
-                    }
-                }, token);
+                    }, token);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("VideoPlayerControl", "StartFfmpegFrameLoopAsync failed", ex);
+                    (grabber as IDisposable)?.Dispose();
+                    archiveRas?.Dispose();
+                    archiveStream?.Dispose();
+                    cts.Dispose();
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                AppLog.Error("VideoPlayerControl", "StartFfmpegFrameLoopAsync failed", ex);
-                Interlocked.Exchange(ref _ffmpegLoopState, 0);
+                if (!started)
+                {
+                    Interlocked.CompareExchange(ref _ffmpegLoopState, 0, 1);
+                }
+                _ffmpegLifecycleLock.Release();
             }
         }
 
@@ -831,52 +887,61 @@ namespace quick_image_viewer.Views.Controls
 
         private async Task ExtractAndPresentFrameAsync(TimeSpan position, CancellationToken token)
         {
-            if (_ffmpegFrameGrabber == null) return;
-            ConfigureFrameGrabberDecodeSize(_ffmpegFrameGrabber);
-
-            using var frame = await _ffmpegFrameGrabber.ExtractVideoFrameAsync(position, exactSeek: false, maxFrameSkip: 3);
-            if (frame == null) return;
-
-            if (!_ffmpegFrameTypeLogged)
+            await _ffmpegGrabberLock.WaitAsync(token);
+            try
             {
-                _ffmpegFrameTypeLogged = true;
-                AppLog.Info("VideoPlayerControl", $"FFmpeg frame type: {frame.GetType().FullName}");
-            }
+                var grabber = _ffmpegFrameGrabber;
+                if (grabber == null || token.IsCancellationRequested) return;
+                ConfigureFrameGrabberDecodeSize(grabber);
 
-            using var encodedStream = new InMemoryRandomAccessStream();
-            await frame.EncodeAsJpegAsync(encodedStream);
-            token.ThrowIfCancellationRequested();
+                using var frame = await grabber.ExtractVideoFrameAsync(position, exactSeek: false, maxFrameSkip: 3);
+                if (frame == null || token.IsCancellationRequested) return;
 
-            encodedStream.Seek(0);
-            var decoder = await BitmapDecoder.CreateAsync(encodedStream);
-            using var software = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
-            if (software == null) return;
-
-            lock (_frameLock)
-            {
-                _frameBitmap?.Dispose();
-                _frameBitmap = SoftwareBitmap.Copy(software);
-
-                if (_skFrameBitmap == null
-                    || _skFrameBitmap.Width != _frameBitmap.PixelWidth
-                    || _skFrameBitmap.Height != _frameBitmap.PixelHeight)
+                if (!_ffmpegFrameTypeLogged)
                 {
-                    _skFrameBitmap?.Dispose();
-                    _skFrameBitmap = new SKBitmap(_frameBitmap.PixelWidth, _frameBitmap.PixelHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+                    _ffmpegFrameTypeLogged = true;
+                    AppLog.Info("VideoPlayerControl", $"FFmpeg frame type: {frame.GetType().FullName}");
                 }
 
-                UpdateSKFrameBitmap();
-            }
+                using var encodedStream = new InMemoryRandomAccessStream();
+                await frame.EncodeAsJpegAsync(encodedStream);
+                token.ThrowIfCancellationRequested();
 
-            Interlocked.Increment(ref _videoFrameCount);
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_settings.EnableAnime4K && _internalMediaPlayer != null)
+                encodedStream.Seek(0);
+                var decoder = await BitmapDecoder.CreateAsync(encodedStream);
+                using var software = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
+                if (software == null) return;
+
+                lock (_frameLock)
                 {
-                    _internalMediaPlayer.Opacity = 0.0;
+                    _frameBitmap?.Dispose();
+                    _frameBitmap = SoftwareBitmap.Copy(software);
+
+                    if (_skFrameBitmap == null
+                        || _skFrameBitmap.Width != _frameBitmap.PixelWidth
+                        || _skFrameBitmap.Height != _frameBitmap.PixelHeight)
+                    {
+                        _skFrameBitmap?.Dispose();
+                        _skFrameBitmap = new SKBitmap(_frameBitmap.PixelWidth, _frameBitmap.PixelHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+                    }
+
+                    UpdateSKFrameBitmap();
                 }
-                InvalidateCanvasRequested?.Invoke();
-            });
+
+                Interlocked.Increment(ref _videoFrameCount);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_settings.EnableAnime4K && _internalMediaPlayer != null)
+                    {
+                        _internalMediaPlayer.Opacity = 0.0;
+                    }
+                    InvalidateCanvasRequested?.Invoke();
+                });
+            }
+            finally
+            {
+                _ffmpegGrabberLock.Release();
+            }
         }
 
         private async Task<TimeSpan?> GetPlaybackPositionAsync(CancellationToken token)
@@ -921,8 +986,10 @@ namespace quick_image_viewer.Views.Controls
                 int srcH = (int)stream.PixelHeight;
                 if (srcW <= 0 || srcH <= 0) return;
 
-                double viewW = ActualWidth > 0 ? ActualWidth : srcW;
-                double viewH = ActualHeight > 0 ? ActualHeight : srcH;
+                double cachedW = Volatile.Read(ref _cachedViewWidth);
+                double cachedH = Volatile.Read(ref _cachedViewHeight);
+                double viewW = cachedW > 0 ? cachedW : srcW;
+                double viewH = cachedH > 0 ? cachedH : srcH;
                 double targetW = Math.Min(srcW, Math.Max(320, viewW * 1.25));
                 double targetH = Math.Min(srcH, Math.Max(180, viewH * 1.25));
                 double scale = Math.Min(targetW / srcW, targetH / srcH);
@@ -958,6 +1025,35 @@ namespace quick_image_viewer.Views.Controls
             {
                 Interlocked.Increment(ref _ffmpegLoopGeneration);
             }
+            try { _ffmpegFrameCts?.Cancel(); } catch { }
+            _ = StopFfmpegFrameLoopAsync(resetGeneration: false);
+        }
+
+        private async Task StopFfmpegFrameLoopAsync(bool resetGeneration = true)
+        {
+            if (resetGeneration)
+            {
+                Interlocked.Increment(ref _ffmpegLoopGeneration);
+            }
+            try { _ffmpegFrameCts?.Cancel(); } catch { }
+
+            await _ffmpegLifecycleLock.WaitAsync();
+            try
+            {
+                await StopFfmpegFrameLoopInternalAsync(resetGeneration: false);
+            }
+            finally
+            {
+                _ffmpegLifecycleLock.Release();
+            }
+        }
+
+        private async Task StopFfmpegFrameLoopInternalAsync(bool resetGeneration = true)
+        {
+            if (resetGeneration)
+            {
+                Interlocked.Increment(ref _ffmpegLoopGeneration);
+            }
             Interlocked.Exchange(ref _ffmpegLoopState, 0);
             var cts = _ffmpegFrameCts;
             var task = _ffmpegFrameLoopTask;
@@ -976,14 +1072,21 @@ namespace quick_image_viewer.Views.Controls
             try { cts?.Cancel(); } catch { }
             if (task != null)
             {
-                // Avoid surfacing expected cancellation exceptions during shutdown.
-                try { ((IAsyncResult)task).AsyncWaitHandle.WaitOne(300); } catch { }
+                try { await task; } catch { }
+            }
+
+            await _ffmpegGrabberLock.WaitAsync();
+            try
+            {
+                (grabber as IDisposable)?.Dispose();
+                ras?.Dispose();
+                stream?.Dispose();
+            }
+            finally
+            {
+                _ffmpegGrabberLock.Release();
             }
             cts?.Dispose();
-
-            (grabber as IDisposable)?.Dispose();
-            ras?.Dispose();
-            stream?.Dispose();
         }
 
         private void UpdateSKFrameBitmap()
@@ -1433,7 +1536,9 @@ namespace quick_image_viewer.Views.Controls
 
         public async Task ResetPlaybackAsync()
         {
-            StopFfmpegFrameLoop();
+            StopFrameServerFallbackWatch();
+            _currentVideoPath = null;
+            await StopFfmpegFrameLoopAsync();
             var mp = _internalMediaPlayer?.MediaPlayer;
             if (mp != null)
             {

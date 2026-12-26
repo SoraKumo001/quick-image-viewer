@@ -38,18 +38,23 @@ jobs:
         Compress-Archive -Path "$buildDir\*" -DestinationPath "quick-image-viewer-win-x64.zip"
 
     - name: Build Installer
+      env:
+        REF_NAME: ${{ github.ref_name }}
       run: |
-        $version = "${{ github.ref_name }}".TrimStart('v')
-        if (-not $version) { $version = "1.4.0" }
+        $version = $env:REF_NAME.TrimStart('v')
+        if ($version -notmatch '^\d+(\.\d+)+$') { $version = "1.4.0" }
         $buildDir = "publish"
-        iscc /dMyAppVersion=$version /dBuildDir=$buildDir installer.iss
+        iscc "/dMyAppVersion=$version" "/dBuildDir=$buildDir" installer.iss
 
     - name: Extract Changelog Section
       id: extract_changelog
       shell: pwsh
+      env:
+        REF_NAME: ${{ github.ref_name }}
+        EVENT_NAME: ${{ github.event_name }}
       run: |
-        $tag = "${{ github.ref_name }}"
-        $eventName = "${{ github.event_name }}"
+        $tag = $env:REF_NAME
+        $eventName = $env:EVENT_NAME
         Write-Host "Extracting changelog for tag: $tag (Event: $eventName)"
         
         if (-not (Test-Path CHANGELOG.md)) {

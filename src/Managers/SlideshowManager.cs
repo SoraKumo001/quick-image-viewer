@@ -100,8 +100,18 @@ namespace quick_image_viewer.Managers
             _mainWindow.SlideshowDialog.Opened += SlideshowDialog_Opened;
 
             ViewModel.IsDialogOpen = true;
-            await _mainWindow.SlideshowDialog.ShowAsync();
-            ViewModel.IsDialogOpen = false;
+            try
+            {
+                await _mainWindow.SlideshowDialog.ShowAsync();
+            }
+            catch (Exception ex)
+            {
+                Common.AppLog.Error("SlideshowManager", "OpenSlideshowDialogAsync failed", ex);
+            }
+            finally
+            {
+                ViewModel.IsDialogOpen = false;
+            }
         }
 
         public void SlideshowDialog_Opened(ContentDialog sender, ContentDialogOpenedEventArgs args)
@@ -300,7 +310,8 @@ namespace quick_image_viewer.Managers
 
         public void Dispose()
         {
-            // SlideshowService takes care of its timer
+            WeakReferenceMessenger.Default.UnregisterAll(this);
+            (_slideshowService as IDisposable)?.Dispose();
         }
 
     }

@@ -6,7 +6,7 @@
 #define MyAppVersion "1.4.0"
 #endif
 #define MyAppPublisher "sorakumo"
-#define MyAppURL "https://github.com/oikawa/quick-image-viewer"
+#define MyAppURL "https://github.com/SoraKumo001/quick-image-viewer"
 #define MyAppExeName "quick-image-viewer.exe"
 #ifndef BuildDir
 #define BuildDir "publish"
@@ -27,6 +27,8 @@ DefaultDirName={localappdata}\{#MyAppName}
 DisableProgramGroupPage=yes
 ; Uncomment the following line to run in non administrative install mode (install for current user only.)
 PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 OutputBaseFilename=quick-image-viewer-setup
 OutputDir=.
 Compression=lzma
@@ -50,4 +52,4 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

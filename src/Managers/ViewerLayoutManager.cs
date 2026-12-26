@@ -87,18 +87,19 @@ namespace quick_image_viewer.Managers
                     rows[0].Height = new GridLength(1, GridUnitType.Star);
                     rows[1].Height = new GridLength(1, GridUnitType.Star);
 
+                    bool rtl = _settings.IsRightToLeft;
                     Grid.SetColumn(pageGrids[0], 0); Grid.SetRow(pageGrids[0], 0);
                     Grid.SetColumnSpan(pageGrids[0], 2); Grid.SetRowSpan(pageGrids[0], 1);
-                    Grid.SetColumn(pageGrids[1], 1); Grid.SetRow(pageGrids[1], 1);
+                    Grid.SetColumn(pageGrids[1], rtl ? 1 : 0); Grid.SetRow(pageGrids[1], 1);
                     Grid.SetColumnSpan(pageGrids[1], 1); Grid.SetRowSpan(pageGrids[1], 1);
-                    Grid.SetColumn(pageGrids[2], 0); Grid.SetRow(pageGrids[2], 1);
+                    Grid.SetColumn(pageGrids[2], rtl ? 0 : 1); Grid.SetRow(pageGrids[2], 1);
                     Grid.SetColumnSpan(pageGrids[2], 1); Grid.SetRowSpan(pageGrids[2], 1);
 
                     if (!uniformToFill)
                     {
                         pageGrids[0].SetContentAlignment(HorizontalAlignment.Center, VerticalAlignment.Bottom);
-                        pageGrids[1].SetContentAlignment(HorizontalAlignment.Left, VerticalAlignment.Top);
-                        pageGrids[2].SetContentAlignment(HorizontalAlignment.Right, VerticalAlignment.Top);
+                        pageGrids[1].SetContentAlignment(rtl ? HorizontalAlignment.Left : HorizontalAlignment.Right, VerticalAlignment.Top);
+                        pageGrids[2].SetContentAlignment(rtl ? HorizontalAlignment.Right : HorizontalAlignment.Left, VerticalAlignment.Top);
                     }
                 }
                 else
@@ -259,5 +260,3 @@ namespace quick_image_viewer.Managers
         }
     }
 }
-
-

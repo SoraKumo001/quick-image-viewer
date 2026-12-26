@@ -37,7 +37,17 @@ namespace quick_image_viewer.Services
             {
                 IReadOnlyList<MetadataExtractor.Directory> directories;
 
-                if (ArchiveManager.IsArchivePath(filePath))
+                if (PdfManager.IsPdfPath(filePath))
+                {
+                    var (actualPath, pageIndex) = PdfManager.SplitVirtualPath(filePath);
+                    var fileInfo = new FileInfo(actualPath);
+                    info.FileName = $"{fileInfo.Name} (Page {pageIndex + 1})";
+                    if (fileInfo.Exists) info.FileSize = FormatBytes(fileInfo.Length);
+                    var (w, h) = Helpers.ImageProcessor.GetImageSize(filePath);
+                    if (w > 0 && h > 0) info.Dimensions = $"{w} x {h}";
+                    return info;
+                }
+                else if (ArchiveManager.IsArchivePath(filePath))
                 {
                     var (arc, ent) = ArchiveManager.SplitArchivePath(filePath);
                     byte[]? bytes = ArchiveManager.GetEntryBytes(arc, ent);

@@ -10,6 +10,7 @@ using quick_image_viewer.ViewModels;
 using SkiaSharp;
 using System;
 using System.Threading.Tasks;
+
 namespace quick_image_viewer.Views.Controls
 {
     public sealed partial class ToneAdjustmentOverlay : UserControl
@@ -18,6 +19,9 @@ namespace quick_image_viewer.Views.Controls
         private readonly string _sourcePath;
         private readonly SKBitmap? _baseBmp;
         private readonly DispatcherTimer _updateTimer;
+        private bool _isFirstEdit = true;
+        private bool _isClosed = false;
+        private int _updateVersion = 0;
 
         public ToneAdjustmentOverlay(IOverlayHost window, string sourcePath, SKBitmap? baseBmp)
         {
@@ -33,24 +37,34 @@ namespace quick_image_viewer.Views.Controls
             BtnClose.Focus(FocusState.Programmatic);
         }
 
-        private bool _isFirstEdit = true;
-
         private async void OnUpdateTimerTick(object? sender, object e)
         {
             _updateTimer.Stop();
+            if (_isClosed) return;
+
+            int version = ++_updateVersion;
             float b = (float)SliderBrightness.Value;
             float c = (float)SliderContrast.Value;
             float sVal = (float)SliderSaturation.Value;
+
+            // Clone on UI thread so background work never races with Close() disposing _baseBmp
+            SKBitmap? inputCopy = _baseBmp?.Copy();
 
             await Task.Run(() =>
             {
                 try
                 {
-                    var newBmp = ImageProcessor.ApplyToneAdjustment(_sourcePath, b, c, sVal, _baseBmp);
+                    var newBmp = ImageProcessor.ApplyToneAdjustment(_sourcePath, b, c, sVal, inputCopy);
                     if (newBmp != null)
                     {
-                        _window.DispatcherQueue.TryEnqueue(() =>
+                        bool enqueued = _window.DispatcherQueue.TryEnqueue(() =>
                         {
+                            if (_isClosed || version != _updateVersion)
+                            {
+                                newBmp.Dispose();
+                                return;
+                            }
+
                             if (_isFirstEdit)
                             {
                                 if (_window.ImageEditService.GetSession(_sourcePath) == null && _baseBmp != null)
@@ -67,17 +81,27 @@ namespace quick_image_viewer.Views.Controls
 
                             WeakReferenceMessenger.Default.Send(new EditActionCompletedMessage(_sourcePath, newBmp));
                         });
+
+                        if (!enqueued)
+                        {
+                            newBmp.Dispose();
+                        }
                     }
                 }
                 catch (Exception ex)
                 {
                     AppLog.Error("ToneAdjustmentOverlay", "Tone update failed", ex);
                 }
+                finally
+                {
+                    inputCopy?.Dispose();
+                }
             });
         }
 
         private void OnValueChanged(object sender, RangeBaseValueChangedEventArgs e)
         {
+            if (_isClosed) return;
             if (TextContrast != null) TextContrast.Text = SliderContrast.Value.ToString("F2");
             if (TextSaturation != null) TextSaturation.Text = SliderSaturation.Value.ToString("F2");
 
@@ -108,10 +132,15 @@ namespace quick_image_viewer.Views.Controls
 
         private void Close()
         {
+            if (_isClosed) return;
+            _isClosed = true;
+            _updateTimer.Stop();
+            _updateTimer.Tick -= OnUpdateTimerTick;
+
             var parent = this.Parent as Panel;
             parent?.Children.Remove(this);
-            _window.IsDialogOpen = false;
             _baseBmp?.Dispose();
+            _window.DispatcherQueue.TryEnqueue(() => _window.IsDialogOpen = false);
         }
     }
 }

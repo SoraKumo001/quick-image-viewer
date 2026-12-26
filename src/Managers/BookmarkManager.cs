@@ -86,6 +86,12 @@ namespace quick_image_viewer.Managers
 
         public void BookmarkListView_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
         {
+            if (sender.ItemsSource is System.Collections.Generic.IEnumerable<BookmarkItem> reordered)
+            {
+                var updated = new System.Collections.Generic.List<BookmarkItem>(reordered);
+                _settings.Bookmarks.Clear();
+                _settings.Bookmarks.AddRange(updated);
+            }
             _settings.SaveSettings();
             UpdateBookmarkList();
         }

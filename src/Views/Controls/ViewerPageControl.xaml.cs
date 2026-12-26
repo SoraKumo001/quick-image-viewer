@@ -69,10 +69,11 @@ namespace quick_image_viewer.Views.Controls
 
         public System.Threading.CancellationToken GetNewLoadToken()
         {
-            _activeLoadCts?.Cancel();
-            _activeLoadCts?.Dispose();
-            _activeLoadCts = new System.Threading.CancellationTokenSource();
-            return _activeLoadCts.Token;
+            var newCts = new System.Threading.CancellationTokenSource();
+            var oldCts = System.Threading.Interlocked.Exchange(ref _activeLoadCts, newCts);
+            try { oldCts?.Cancel(); } catch (ObjectDisposedException) { }
+            oldCts?.Dispose();
+            return newCts.Token;
         }
 
         public MediaPlayer GetOrCreateMediaPlayer() => VideoPlayer.GetOrCreateMediaPlayer();
@@ -103,9 +104,9 @@ namespace quick_image_viewer.Views.Controls
 
         public async Task ResetPlaybackAsync()
         {
-            _activeLoadCts?.Cancel();
-            _activeLoadCts?.Dispose();
-            _activeLoadCts = null;
+            var oldCts = System.Threading.Interlocked.Exchange(ref _activeLoadCts, null);
+            try { oldCts?.Cancel(); } catch (ObjectDisposedException) { }
+            oldCts?.Dispose();
 
             await _loadingSemaphore.WaitAsync();
             try
@@ -157,17 +158,10 @@ namespace quick_image_viewer.Views.Controls
             }
             if (renderer != null)
             {
-                lock (renderer)
-                {
-                    var bmp = renderer.EditedBitmap ?? renderer.Bitmap;
-                    if (bmp != null && bmp.Width > 0 && bmp.Height > 0)
-                    {
-                        return (double)bmp.Width / bmp.Height;
-                    }
-                }
+                var ratio = renderer.GetContentAspectRatio();
+                if (ratio.HasValue) return ratio.Value;
             }
             return 0.75;
         }
     }
 }
-

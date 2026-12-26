@@ -49,7 +49,7 @@ namespace quick_image_viewer.Views.Controls
             new(nameof(ISettingsManager.KeyToggleManga), "KeyBinding_ToggleManga", "KeyBinding_Category_View"),
             new(nameof(ISettingsManager.KeyToggleReadingDirection), "KeyBinding_ToggleReadingDirection", "KeyBinding_Category_View"),
             new(nameof(ISettingsManager.KeyToggleGrid), "KeyBinding_ToggleGrid", "KeyBinding_Category_View"),
-            new(nameof(ISettingsManager.KeySlideshow), "KeyBinding_Slideshow", "KeyBinding_Category_View"),
+            new(nameof(ISettingsManager.KeySlideshow), "KeyBinding_ToggleSlideshow", "KeyBinding_Category_View"),
             new(nameof(ISettingsManager.KeyMetadata), "KeyBinding_Metadata", "KeyBinding_Category_View"),
             new(nameof(ISettingsManager.KeyToggleFullscreen), "KeyBinding_ToggleFullscreen", "KeyBinding_Category_View"),
             new(nameof(ISettingsManager.KeyToggleStretchMode), "KeyBinding_ToggleStretchMode", "KeyBinding_Category_View"),
@@ -415,40 +415,55 @@ namespace quick_image_viewer.Views.Controls
 
         private async void BtnExport_Click(object sender, RoutedEventArgs e)
         {
-            var hwnd = _window.WindowHandle;
-            await _settings.ExportSettingsAsync(hwnd);
+            try
+            {
+                var hwnd = _window.WindowHandle;
+                await _settings.ExportSettingsAsync(hwnd);
+            }
+            catch (System.Exception ex)
+            {
+                Common.AppLog.Error("SettingsOverlay", "Export settings failed", ex);
+            }
         }
 
         private async void BtnImport_Click(object sender, RoutedEventArgs e)
         {
-            var hwnd = _window.WindowHandle;
-            if (await _settings.ImportSettingsAsync(hwnd))
+            try
             {
-                // Refresh UI after import
-                _isInitializing = true;
-                SliderQuality.Value = _settings.JpegQuality;
-                ComboBackground.SelectedIndex = _settings.BackgroundColorMode >= 0 ? _settings.BackgroundColorMode : 0;
-                CheckHighQuality.IsChecked = _settings.UseHighQualityScaling;
-                CheckShowPageIndicator.IsChecked = _settings.ShowPageIndicator;
-                CheckPanAnimation.IsChecked = _settings.EnablePanAnimation;
-                SliderPanSpeed.IsEnabled = _settings.EnablePanAnimation;
-                SliderPanSpeed.Value = _settings.PanAnimationSpeed;
-                TxtPanSpeed.Text = $"{_settings.PanAnimationSpeed:F1}x";
-                CheckAnime4K.IsChecked = _settings.EnableAnime4K;
-                SliderAnime4KStrength.IsEnabled = _settings.EnableAnime4K;
-                SliderAnime4KStrength.Value = _settings.Anime4KStrength;
-                TxtAnime4KStrength.Text = $"{_settings.Anime4KStrength:F1}x";
-                SliderVideoVolume.Value = (int)(_settings.VideoVolume * 100);
-                ComboBoundary.SelectedIndex = _settings.BoundaryAction >= 0 ? _settings.BoundaryAction : 1;
+                var hwnd = _window.WindowHandle;
+                if (await _settings.ImportSettingsAsync(hwnd))
+                {
+                    // Refresh UI after import
+                    _isInitializing = true;
+                    SliderQuality.Value = _settings.JpegQuality;
+                    ComboBackground.SelectedIndex = _settings.BackgroundColorMode >= 0 ? _settings.BackgroundColorMode : 0;
+                    CheckHighQuality.IsChecked = _settings.UseHighQualityScaling;
+                    CheckShowPageIndicator.IsChecked = _settings.ShowPageIndicator;
+                    CheckPanAnimation.IsChecked = _settings.EnablePanAnimation;
+                    SliderPanSpeed.IsEnabled = _settings.EnablePanAnimation;
+                    SliderPanSpeed.Value = _settings.PanAnimationSpeed;
+                    TxtPanSpeed.Text = $"{_settings.PanAnimationSpeed:F1}x";
+                    CheckAnime4K.IsChecked = _settings.EnableAnime4K;
+                    SliderAnime4KStrength.IsEnabled = _settings.EnableAnime4K;
+                    SliderAnime4KStrength.Value = _settings.Anime4KStrength;
+                    TxtAnime4KStrength.Text = $"{_settings.Anime4KStrength:F1}x";
+                    SliderVideoVolume.Value = (int)(_settings.VideoVolume * 100);
+                    ComboBoundary.SelectedIndex = _settings.BoundaryAction >= 0 ? _settings.BoundaryAction : 1;
 
-                InitializeKeyBindingData();
-                InitializeExtensionsList();
-                InitializeKeyBindingsList();
+                    InitializeKeyBindingData();
+                    InitializeExtensionsList();
+                    InitializeKeyBindingsList();
+                    _isInitializing = false;
+
+                    _window.AppWindowManager.ApplyBackgroundSettings();
+                    _window.UpdatePageIndicator();
+                    _window.ViewerManager.UpdateStretch();
+                }
+            }
+            catch (System.Exception ex)
+            {
+                Common.AppLog.Error("SettingsOverlay", "Import settings failed", ex);
                 _isInitializing = false;
-
-                _window.AppWindowManager.ApplyBackgroundSettings();
-                _window.UpdatePageIndicator();
-                _window.ViewerManager.UpdateStretch();
             }
         }
 
@@ -495,7 +510,7 @@ namespace quick_image_viewer.Views.Controls
                 }
             }
 
-            var newExts = _extensionsImages.Concat(_extensionsVideos).Concat(_extensionsArchives)
+            var newExts = _extensionsImages.Concat(_extensionsVideos).Concat(_extensionsArchives).Concat(_extensionsDocuments)
                 .Where(i => i.IsEnabled)
                 .Select(i => i.Name)
                 .ToList();
@@ -522,7 +537,7 @@ namespace quick_image_viewer.Views.Controls
 
             var parent = this.Parent as Panel;
             parent?.Children.Remove(this);
-            _window.IsDialogOpen = false;
+            _window.DispatcherQueue.TryEnqueue(() => _window.IsDialogOpen = false);
         }
     }
 }

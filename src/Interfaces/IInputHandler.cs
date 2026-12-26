@@ -7,6 +7,7 @@ namespace quick_image_viewer.Interfaces
         void HandlePointerPressed(object sender, PointerRoutedEventArgs e);
         void HandlePointerMoved(object sender, PointerRoutedEventArgs e);
         void HandlePointerReleased(object sender, PointerRoutedEventArgs e);
+        void HandlePointerCaptureLost(object sender, PointerRoutedEventArgs e);
         void HandleKeyDown(object sender, KeyRoutedEventArgs e);
         void HandlePointerWheelChanged(object sender, PointerRoutedEventArgs e);
         void HandleDoubleTapped(object sender, DoubleTappedRoutedEventArgs e);

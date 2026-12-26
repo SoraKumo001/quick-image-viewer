@@ -19,6 +19,7 @@ namespace quick_image_viewer.Managers
         private readonly Dictionary<string, byte[]> _imageCache = new Dictionary<string, byte[]>();
         private readonly Dictionary<string, SoftwareBitmap> _softwareBitmapCache = new Dictionary<string, SoftwareBitmap>();
 
+        private readonly object _ctsLock = new();
         private CancellationTokenSource? _folderPreloadCts;
         private FolderPreloadCache? _folderPreloadCache;
         private string? _lastPreloadedDirectory;
@@ -51,8 +52,11 @@ namespace quick_image_viewer.Managers
         {
             lock (_softwareBitmapCache)
             {
-                _softwareBitmapCache.TryGetValue(filePath, out var bitmap);
-                return bitmap;
+                if (_softwareBitmapCache.TryGetValue(filePath, out var bitmap) && bitmap != null)
+                {
+                    return SoftwareBitmap.Copy(bitmap);
+                }
+                return null;
             }
         }
 
@@ -65,11 +69,8 @@ namespace quick_image_viewer.Managers
                 if (token.IsCancellationRequested) break;
                 if (string.IsNullOrEmpty(path)) continue;
 
-                bool isVideo = MediaHelper.IsVideo(path);
-
-                if (isVideo)
+                if (MediaHelper.IsVideo(path) || PdfManager.IsPdfPath(path))
                 {
-                    // 動画のサムネイル表示機能を削除したため、ここではプリロードを行わない
                     continue;
                 }
 
@@ -166,10 +167,14 @@ namespace quick_image_viewer.Managers
         {
             if (playlist.Count == 0) return;
 
-            _preloadCts?.Cancel();
-            _preloadCts?.Dispose();
-            _preloadCts = new CancellationTokenSource();
-            var token = _preloadCts.Token;
+            CancellationToken token;
+            lock (_ctsLock)
+            {
+                _preloadCts?.Cancel();
+                _preloadCts?.Dispose();
+                _preloadCts = new CancellationTokenSource();
+                token = _preloadCts.Token;
+            }
 
             var indicesToPreload = new List<int>();
             for (int i = 0; i < 2 * splitCount; i++)
@@ -189,11 +194,8 @@ namespace quick_image_viewer.Managers
             {
                 if (token.IsCancellationRequested) break;
                 var path = playlist[idx];
-                bool isVideo = MediaHelper.IsVideo(path);
-
-                if (isVideo)
+                if (MediaHelper.IsVideo(path) || PdfManager.IsPdfPath(path))
                 {
-                    // 動画のサムネイル表示機能を削除したため、ここではプリロードを行わない
                     continue;
                 }
 
@@ -278,10 +280,14 @@ namespace quick_image_viewer.Managers
                 return;
             }
 
-            _folderPreloadCts?.Cancel();
-            _folderPreloadCts?.Dispose();
-            _folderPreloadCts = new CancellationTokenSource();
-            var token = _folderPreloadCts.Token;
+            CancellationToken token;
+            lock (_ctsLock)
+            {
+                _folderPreloadCts?.Cancel();
+                _folderPreloadCts?.Dispose();
+                _folderPreloadCts = new CancellationTokenSource();
+                token = _folderPreloadCts.Token;
+            }
 
             var allowedExtensions = _settings.EnabledExtensions;
 
@@ -333,10 +339,30 @@ namespace quick_image_viewer.Managers
             return normalized;
         }
 
+        public void Invalidate(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            lock (_imageCache)
+            {
+                _imageCache.Remove(path);
+            }
+            lock (_softwareBitmapCache)
+            {
+                if (_softwareBitmapCache.TryGetValue(path, out var sb))
+                {
+                    sb.Dispose();
+                    _softwareBitmapCache.Remove(path);
+                }
+            }
+        }
+
         public void CancelPreloads()
         {
-            _folderPreloadCts?.Cancel();
-            _preloadCts?.Cancel();
+            lock (_ctsLock)
+            {
+                _folderPreloadCts?.Cancel();
+                _preloadCts?.Cancel();
+            }
         }
 
         public void ClearCache()
@@ -350,6 +376,20 @@ namespace quick_image_viewer.Managers
                 foreach (var sb in _softwareBitmapCache.Values) sb.Dispose();
                 _softwareBitmapCache.Clear();
             }
+        }
+
+        public void Dispose()
+        {
+            lock (_ctsLock)
+            {
+                _folderPreloadCts?.Cancel();
+                _folderPreloadCts?.Dispose();
+                _folderPreloadCts = null;
+                _preloadCts?.Cancel();
+                _preloadCts?.Dispose();
+                _preloadCts = null;
+            }
+            ClearCache();
         }
     }
 }

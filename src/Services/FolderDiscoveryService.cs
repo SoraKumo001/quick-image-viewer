@@ -50,7 +50,7 @@ namespace quick_image_viewer.Services
                         try
                         {
                             // フォルダ列挙
-                            var dirEnum = Directory.EnumerateDirectories(parent).GetEnumerator();
+                            using var dirEnum = Directory.EnumerateDirectories(parent).GetEnumerator();
                             while (true)
                             {
                                 string? d = null;
@@ -71,7 +71,7 @@ namespace quick_image_viewer.Services
 
                             // ファイル列挙
                             var siblingFiles = new List<string>();
-                            var fileEnum = Directory.EnumerateFiles(parent).GetEnumerator();
+                            using var fileEnum = Directory.EnumerateFiles(parent).GetEnumerator();
                             while (true)
                             {
                                 string? f = null;
@@ -88,7 +88,7 @@ namespace quick_image_viewer.Services
                                 {
                                     if (f.ToLower().EndsWith(".pdf"))
                                     {
-                                        int count = PdfManager.GetPageCountAsync(f).GetAwaiter().GetResult();
+                                        int count = await PdfManager.GetPageCountAsync(f);
                                         for (int i = 0; i < count; i++)
                                             siblingFiles.Add(PdfManager.CreateVirtualPath(f, i));
                                     }
@@ -113,7 +113,7 @@ namespace quick_image_viewer.Services
                     {
                         if (Directory.Exists(path))
                         {
-                            var dirEnum = Directory.EnumerateDirectories(path).GetEnumerator();
+                            using var dirEnum = Directory.EnumerateDirectories(path).GetEnumerator();
                             while (true)
                             {
                                 string? d = null;
@@ -175,7 +175,7 @@ namespace quick_image_viewer.Services
         {
             try
             {
-                var fileEnum = Directory.EnumerateFiles(dir).GetEnumerator();
+                using var fileEnum = Directory.EnumerateFiles(dir).GetEnumerator();
                 while (true)
                 {
                     string? f = null;
@@ -204,7 +204,7 @@ namespace quick_image_viewer.Services
 
                 if (recursive)
                 {
-                    var dirEnum = Directory.EnumerateDirectories(dir).GetEnumerator();
+                    using var dirEnum = Directory.EnumerateDirectories(dir).GetEnumerator();
                     while (true)
                     {
                         string? d = null;
@@ -248,5 +248,3 @@ namespace quick_image_viewer.Services
         }
     }
 }
-
-

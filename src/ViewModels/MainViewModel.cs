@@ -161,6 +161,29 @@ namespace quick_image_viewer.ViewModels
         private readonly System.Collections.Generic.List<int> _imageRanks = new();
         private readonly System.Collections.Generic.List<int> _archiveRanks = new();
         private bool _isInsideArchive = false;
+        private ObservableCollection<string>? _subscribedPlaylist;
+
+        private void AttachPlaylistCollectionChanged(ObservableCollection<string>? playlist)
+        {
+            if (ReferenceEquals(_subscribedPlaylist, playlist)) return;
+            if (_subscribedPlaylist != null)
+            {
+                _subscribedPlaylist.CollectionChanged -= OnPlaylistCollectionChanged;
+            }
+            _subscribedPlaylist = playlist;
+            if (_subscribedPlaylist != null)
+            {
+                _subscribedPlaylist.CollectionChanged += OnPlaylistCollectionChanged;
+            }
+        }
+
+        private void OnPlaylistCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        {
+            RecalculateStats();
+            UpdatePageIndicator();
+            OnPropertyChanged(nameof(CurrentImagePath));
+            OnPropertyChanged(nameof(HasImages));
+        }
 
         private int _mangaSplitCount = 1;
         public int MangaSplitCount
@@ -189,6 +212,7 @@ namespace quick_image_viewer.ViewModels
             _dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
 
             // Subscribe to state changes to update UI
+            AttachPlaylistCollectionChanged(State.Playlist);
             if (State is INotifyPropertyChanged npc)
             {
                 npc.PropertyChanged += (s, e) =>
@@ -200,7 +224,11 @@ namespace quick_image_viewer.ViewModels
                         e.PropertyName == nameof(State.CurrentDirectory) ||
                         e.PropertyName == nameof(State.IsSearchingFolder))
                     {
-                        if (e.PropertyName == nameof(State.Playlist)) RecalculateStats();
+                        if (e.PropertyName == nameof(State.Playlist))
+                        {
+                            AttachPlaylistCollectionChanged(State.Playlist);
+                            RecalculateStats();
+                        }
                         if (e.PropertyName == nameof(State.CurrentIndex)) _overrideDisplayIndex = null;
                         UpdatePageIndicator();
                         if (e.PropertyName == nameof(State.IsGridMode)) OnPropertyChanged(nameof(IsViewerMode));

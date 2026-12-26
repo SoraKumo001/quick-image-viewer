@@ -8,16 +8,17 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Windows.Graphics.Printing;
+
 namespace quick_image_viewer.Services
 {
     public class PrintService : IPrintService
     {
-        private IPrintHost _window;
-        private ISettingsManager _settings;
+        private readonly IPrintHost _window;
+        private readonly ISettingsManager _settings;
         private PrintManager _printManager = null!;
-        private PrintDocument _printDocument = null!;
-        private IPrintDocumentSource _printDocumentSource = null!;
-        private string _currentPrintImagePath = null!;
+        private PrintDocument? _printDocument;
+        private IPrintDocumentSource? _printDocumentSource;
+        private string _currentPrintImagePath = string.Empty;
         private BitmapImage? _printImage;
         private PrintPageDescription _pageDescription;
 
@@ -35,8 +36,21 @@ namespace quick_image_viewer.Services
             _printManager.PrintTaskRequested += PrintManager_PrintTaskRequested;
         }
 
+        private void DetachPrintDocument()
+        {
+            if (_printDocument != null)
+            {
+                _printDocument.Paginate -= PrintDocument_Paginate;
+                _printDocument.GetPreviewPage -= PrintDocument_GetPreviewPage;
+                _printDocument.AddPages -= PrintDocument_AddPages;
+                _printDocument = null;
+                _printDocumentSource = null;
+            }
+        }
+
         public void UnregisterForPrinting()
         {
+            DetachPrintDocument();
             if (_printManager != null)
             {
                 _printManager.PrintTaskRequested -= PrintManager_PrintTaskRequested;
@@ -57,13 +71,26 @@ namespace quick_image_viewer.Services
                 {
                     var (arc, ent) = ArchiveManager.SplitArchivePath(imagePath);
                     byte[]? bytes = ArchiveManager.GetEntryBytes(arc, ent);
-                    if (bytes != null)
+                    if (bytes == null || bytes.Length == 0)
                     {
-                        using (var ms = new System.IO.MemoryStream(bytes))
-                        {
-                            await _printImage.SetSourceAsync(ms.AsRandomAccessStream());
-                        }
+                        _window.ShowNotification(string.Format(_settings.GetString("Notification_PrintError"), "Archive entry not found."));
+                        return;
                     }
+                    using (var ms = new MemoryStream(bytes))
+                    {
+                        await _printImage.SetSourceAsync(ms.AsRandomAccessStream());
+                    }
+                }
+                else if (PdfManager.IsPdfPath(imagePath))
+                {
+                    var (actualPath, pageIndex) = PdfManager.SplitVirtualPath(imagePath);
+                    using var stream = await PdfManager.RenderPageToStreamAsync(actualPath, pageIndex);
+                    if (stream == null)
+                    {
+                        _window.ShowNotification(string.Format(_settings.GetString("Notification_PrintError"), "Failed to render PDF page."));
+                        return;
+                    }
+                    await _printImage.SetSourceAsync(stream);
                 }
                 else
                 {
@@ -87,18 +114,34 @@ namespace quick_image_viewer.Services
             var printTask = args.Request.CreatePrintTask("Image Print", sourceRequestedArgs =>
             {
                 var deferral = sourceRequestedArgs.GetDeferral();
-                _window.DispatcherQueue.TryEnqueue(() =>
+                bool enqueued = _window.DispatcherQueue.TryEnqueue(() =>
                 {
-                    _printDocument = new PrintDocument();
-                    _printDocumentSource = _printDocument.DocumentSource;
+                    try
+                    {
+                        DetachPrintDocument();
+                        _printDocument = new PrintDocument();
+                        _printDocumentSource = _printDocument.DocumentSource;
 
-                    _printDocument.Paginate += PrintDocument_Paginate;
-                    _printDocument.GetPreviewPage += PrintDocument_GetPreviewPage;
-                    _printDocument.AddPages += PrintDocument_AddPages;
+                        _printDocument.Paginate += PrintDocument_Paginate;
+                        _printDocument.GetPreviewPage += PrintDocument_GetPreviewPage;
+                        _printDocument.AddPages += PrintDocument_AddPages;
 
-                    sourceRequestedArgs.SetSource(_printDocumentSource);
-                    deferral.Complete();
+                        sourceRequestedArgs.SetSource(_printDocumentSource);
+                    }
+                    catch (Exception ex)
+                    {
+                        Common.AppLog.Error("PrintService", "PrintTaskRequested setup failed", ex);
+                    }
+                    finally
+                    {
+                        deferral.Complete();
+                    }
                 });
+
+                if (!enqueued)
+                {
+                    deferral.Complete();
+                }
             });
         }
 
@@ -107,7 +150,7 @@ namespace quick_image_viewer.Services
             try
             {
                 _pageDescription = e.PrintTaskOptions.GetPageDescription(1); // Page starts at 1
-                _printDocument.SetPreviewPageCount(1, PreviewPageCountType.Final);
+                _printDocument?.SetPreviewPageCount(1, PreviewPageCountType.Final);
             }
             catch (Exception ex)
             {
@@ -118,14 +161,14 @@ namespace quick_image_viewer.Services
         private void PrintDocument_GetPreviewPage(object sender, GetPreviewPageEventArgs e)
         {
             var printArea = CreatePrintUIElement(_pageDescription);
-            _printDocument.SetPreviewPage(e.PageNumber, printArea);
+            _printDocument?.SetPreviewPage(e.PageNumber, printArea);
         }
 
         private void PrintDocument_AddPages(object sender, AddPagesEventArgs e)
         {
             var printArea = CreatePrintUIElement(_pageDescription);
-            _printDocument.AddPage(printArea);
-            _printDocument.AddPagesComplete();
+            _printDocument?.AddPage(printArea);
+            _printDocument?.AddPagesComplete();
         }
 
         private UIElement CreatePrintUIElement(PrintPageDescription pageDescription)
@@ -160,4 +203,3 @@ namespace quick_image_viewer.Services
         }
     }
 }
-

@@ -211,29 +211,33 @@ namespace quick_image_viewer.Managers
 
                     if (_data.EnabledExtensions == null || _data.EnabledExtensions.Count == 0)
                     {
-                        _data.EnabledExtensions = new System.Collections.Generic.List<string>(quick_image_viewer.Services.FolderDiscoveryService.SupportedExtensions);
-                        foreach (var ext in quick_image_viewer.Managers.ArchiveManager.ArchiveExtensions)
-                        {
-                            if (!_data.EnabledExtensions.Contains(ext)) _data.EnabledExtensions.Add(ext);
-                            if (!_data.EnabledExtensions.Contains(".pdf")) _data.EnabledExtensions.Add(".pdf");
-                        }
+                        _data.EnabledExtensions = CreateDefaultEnabledExtensions();
                     }
                 }
                 else
                 {
-                    _data.EnabledExtensions = new System.Collections.Generic.List<string>(quick_image_viewer.Services.FolderDiscoveryService.SupportedExtensions);
-                    foreach (var ext in quick_image_viewer.Managers.ArchiveManager.ArchiveExtensions)
-                    {
-                        if (!_data.EnabledExtensions.Contains(ext)) _data.EnabledExtensions.Add(ext);
-                        if (!_data.EnabledExtensions.Contains(".pdf")) _data.EnabledExtensions.Add(".pdf");
-                    }
+                    _data.EnabledExtensions = CreateDefaultEnabledExtensions();
                 }
             }
             catch (Exception ex)
             {
                 AppLog.Error("SettingsManager", "LoadSettings failed", ex);
-                _data = new SettingsData();
+                _data = new SettingsData
+                {
+                    EnabledExtensions = CreateDefaultEnabledExtensions()
+                };
             }
+        }
+
+        private static System.Collections.Generic.List<string> CreateDefaultEnabledExtensions()
+        {
+            var extensions = new System.Collections.Generic.List<string>(quick_image_viewer.Services.FolderDiscoveryService.SupportedExtensions);
+            foreach (var ext in quick_image_viewer.Managers.ArchiveManager.ArchiveExtensions)
+            {
+                if (!extensions.Contains(ext)) extensions.Add(ext);
+            }
+            if (!extensions.Contains(".pdf")) extensions.Add(".pdf");
+            return extensions;
         }
 
         private void Save()

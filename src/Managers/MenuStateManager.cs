@@ -33,7 +33,6 @@ namespace quick_image_viewer.Managers
         private Microsoft.Windows.ApplicationModel.Resources.ResourceManager _resourceManager;
         private Microsoft.Windows.ApplicationModel.Resources.ResourceContext _resourceContext;
         private readonly Dictionary<string, string> _stringCache = new Dictionary<string, string>();
-        private int _contextTargetIndex = -1;
         private string _contextTargetPath = string.Empty;
 
         public string ContextTargetPath { get => _contextTargetPath; set => _contextTargetPath = value; }
@@ -113,7 +112,7 @@ namespace quick_image_viewer.Managers
 
         public void EditMenuFlyout_Opening(object sender, object e)
         {
-            if (_contextTargetIndex == -1)
+            if (string.IsNullOrEmpty(_contextTargetPath))
             {
                 _contextTargetPath = _state.CurrentImagePath;
             }
@@ -184,18 +183,25 @@ namespace quick_image_viewer.Managers
 
         public async void MenuSaveAs_Click(object sender, RoutedEventArgs e)
         {
-            await SaveImageAsync(null, false);
+            try { await SaveImageAsync(null, false); } catch (Exception ex) { AppLog.Error("MenuStateManager", "MenuSaveAs_Click failed", ex); }
         }
 
         public async void MenuOverwrite_Click(object sender, RoutedEventArgs e)
         {
-            string path = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
-            if (PdfManager.IsPdfPath(path))
+            try
             {
-                await SaveImageAsync(null, false);
-                return;
+                string path = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
+                if (PdfManager.IsPdfPath(path))
+                {
+                    await SaveImageAsync(null, false);
+                    return;
+                }
+                await SaveImageAsync(Path.GetExtension(path), true);
             }
-            await SaveImageAsync(Path.GetExtension(path), true);
+            catch (Exception ex)
+            {
+                AppLog.Error("MenuStateManager", "MenuOverwrite_Click failed", ex);
+            }
         }
 
         public async Task SaveImageAsync(string? targetExtension, bool overwrite)
@@ -272,6 +278,7 @@ namespace quick_image_viewer.Managers
 
                 if (overwrite)
                 {
+                    ImageProcessor.InvalidateSizeCache(sourcePath);
                     _imageEdit.ClearEdits(sourcePath);
                     WeakReferenceMessenger.Default.Send(new RefreshDisplayMessage());
                 }
@@ -289,8 +296,62 @@ namespace quick_image_viewer.Managers
 
         public async void ExecuteCropWithRect(Rect selectionRect)
         {
-            // Similar to UpdateTargetIndexAtPoint, this is UI-heavy.
-            // It might be better to move this logic to the View or a View-aware helper.
+            try
+            {
+                if (_viewerManager?.PageControls == null || selectionRect.Width < 5 || selectionRect.Height < 5)
+                    return;
+
+                var rootGrid = ((App)Application.Current).MainView?.RootGrid;
+                if (rootGrid == null) return;
+
+                double bestArea = 0;
+                int bestIndex = -1;
+                Rect bestLocalRect = default;
+                Views.Controls.ViewerPageControl? bestControl = null;
+
+                for (int i = 0; i < _viewerManager.PageControls.Length; i++)
+                {
+                    var ctrl = _viewerManager.PageControls[i];
+                    if (ctrl.Visibility != Visibility.Visible || ctrl.ActualWidth <= 0 || ctrl.ActualHeight <= 0)
+                        continue;
+
+                    var transform = ctrl.TransformToVisual(rootGrid);
+                    var ctrlBounds = transform.TransformBounds(new Rect(0, 0, ctrl.ActualWidth, ctrl.ActualHeight));
+
+                    double ix1 = Math.Max(selectionRect.X, ctrlBounds.X);
+                    double iy1 = Math.Max(selectionRect.Y, ctrlBounds.Y);
+                    double ix2 = Math.Min(selectionRect.X + selectionRect.Width, ctrlBounds.X + ctrlBounds.Width);
+                    double iy2 = Math.Min(selectionRect.Y + selectionRect.Height, ctrlBounds.Y + ctrlBounds.Height);
+
+                    if (ix2 > ix1 && iy2 > iy1)
+                    {
+                        double area = (ix2 - ix1) * (iy2 - iy1);
+                        if (area > bestArea)
+                        {
+                            bestArea = area;
+                            bestIndex = i;
+                            bestControl = ctrl;
+                            bestLocalRect = new Rect(ix1 - ctrlBounds.X, iy1 - ctrlBounds.Y, ix2 - ix1, iy2 - iy1);
+                        }
+                    }
+                }
+
+                if (bestControl == null || bestIndex < 0) return;
+
+                string? path = _viewerManager.GetPathForPage(bestIndex);
+                if (string.IsNullOrEmpty(path) || MediaHelper.IsVideo(path)) return;
+
+                if (bestIndex < _viewerManager.Pages.Length &&
+                    _viewerManager.Pages[bestIndex].TryMapControlRectToImageRect(
+                    bestLocalRect, bestControl.ActualWidth, bestControl.ActualHeight, out SKRectI cropRect))
+                {
+                    await _imageEdit.CropAsync(path, cropRect);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MenuStateManager", "ExecuteCropWithRect failed", ex);
+            }
         }
 
         public void MenuSettings_Click(object sender, RoutedEventArgs e)
@@ -300,7 +361,8 @@ namespace quick_image_viewer.Managers
 
         public async void MenuSupport_Click(object sender, RoutedEventArgs e)
         {
-            await Launcher.LaunchUriAsync(new Uri("https://github.com/SoraKumo001/quick-image-viewer"));
+            try { await Launcher.LaunchUriAsync(new Uri("https://github.com/SoraKumo001/quick-image-viewer")); }
+            catch (Exception ex) { AppLog.Error("MenuStateManager", "MenuSupport_Click failed", ex); }
         }
 
         public void MenuUndo_Click(object sender, RoutedEventArgs e)
@@ -339,53 +401,88 @@ namespace quick_image_viewer.Managers
 
         public async void MenuTone_Click(object sender, RoutedEventArgs e)
         {
-            string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
-            if (string.IsNullOrEmpty(sourcePath)) return;
-
-            SKBitmap? baseBmp = _imageEdit.GetCurrentBitmap(sourcePath)?.Copy();
-            if (baseBmp == null)
+            try
             {
-                baseBmp = await Task.Run(() => ImageProcessor.LoadBitmap(sourcePath));
-            }
+                string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
+                if (string.IsNullOrEmpty(sourcePath)) return;
 
-            _dialog.ShowToneAdjustmentOverlay(sourcePath, baseBmp);
+                SKBitmap? baseBmp = _imageEdit.GetCurrentBitmap(sourcePath)?.Copy();
+                if (baseBmp == null)
+                {
+                    baseBmp = await Task.Run(() => ImageProcessor.LoadBitmap(sourcePath));
+                }
+
+                _dialog.ShowToneAdjustmentOverlay(sourcePath, baseBmp);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MenuStateManager", "MenuTone_Click failed", ex);
+            }
         }
 
         public async void MenuFilter_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is MenuFlyoutItem item && item.Tag is string filterType)
+            try
             {
-                string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
-                if (string.IsNullOrEmpty(sourcePath)) return;
-                await _imageEdit.FilterAsync(sourcePath, filterType);
+                if (sender is MenuFlyoutItem item && item.Tag is string filterType)
+                {
+                    string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
+                    if (string.IsNullOrEmpty(sourcePath)) return;
+                    await _imageEdit.FilterAsync(sourcePath, filterType);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MenuStateManager", "MenuFilter_Click failed", ex);
             }
         }
 
         public async void MenuRotate_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is MenuFlyoutItem item && item.Tag is string tagStr && float.TryParse(tagStr, out float degrees))
+            try
             {
-                string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
-                if (string.IsNullOrEmpty(sourcePath)) return;
-                await _imageEdit.RotateAsync(sourcePath, degrees);
+                if (sender is MenuFlyoutItem item && item.Tag is string tagStr && float.TryParse(tagStr, out float degrees))
+                {
+                    string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
+                    if (string.IsNullOrEmpty(sourcePath)) return;
+                    await _imageEdit.RotateAsync(sourcePath, degrees);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MenuStateManager", "MenuRotate_Click failed", ex);
             }
         }
 
         public async void MenuFlip_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is MenuFlyoutItem item && item.Tag is string flipMode)
+            try
             {
-                string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
-                if (string.IsNullOrEmpty(sourcePath)) return;
-                await _imageEdit.FlipAsync(sourcePath, flipMode == "Horz");
+                if (sender is MenuFlyoutItem item && item.Tag is string flipMode)
+                {
+                    string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
+                    if (string.IsNullOrEmpty(sourcePath)) return;
+                    await _imageEdit.FlipAsync(sourcePath, flipMode == "Horz");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MenuStateManager", "MenuFlip_Click failed", ex);
             }
         }
 
         public async void MenuPrint_Click(object sender, RoutedEventArgs e)
         {
-            string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
-            if (string.IsNullOrEmpty(sourcePath)) return;
-            await _print.PrintImageAsync(sourcePath);
+            try
+            {
+                string sourcePath = !string.IsNullOrEmpty(_contextTargetPath) ? _contextTargetPath : _state.CurrentImagePath;
+                if (string.IsNullOrEmpty(sourcePath)) return;
+                await _print.PrintImageAsync(sourcePath);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("MenuStateManager", "MenuPrint_Click failed", ex);
+            }
         }
 
         public async void MenuOpenExplorer_Click(object sender, RoutedEventArgs e)
@@ -396,6 +493,8 @@ namespace quick_image_viewer.Managers
             string targetPath = sourcePath;
             if (ArchiveManager.IsArchivePath(sourcePath))
                 targetPath = ArchiveManager.SplitArchivePath(sourcePath).archivePath;
+            else if (PdfManager.IsVirtualPath(sourcePath))
+                targetPath = PdfManager.SplitVirtualPath(sourcePath).filePath;
 
             if (!File.Exists(targetPath)) return;
 
@@ -417,6 +516,7 @@ namespace quick_image_viewer.Managers
                 _settings.MangaSplitCount = count;
                 _settings.SaveMangaMode();
                 WeakReferenceMessenger.Default.Send(new RefreshDisplayMessage());
+                UpdateMenuStates();
             }
         }
 

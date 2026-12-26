@@ -194,6 +194,7 @@ namespace quick_image_viewer.Managers
 
             // Cancel previous navigation request to prevent race conditions
             _navigateCts?.Cancel();
+            _navigateCts?.Dispose();
             _navigateCts = new CancellationTokenSource();
             var token = _navigateCts.Token;
 
@@ -251,6 +252,7 @@ namespace quick_image_viewer.Managers
         public void LoadDirectory(string path, string initialFile = "", bool includeSiblings = false, bool includeSubfolders = false, List<string>? preloadedPlaylist = null)
         {
             _loadCts?.Cancel();
+            _loadCts?.Dispose();
             _loadCts = new CancellationTokenSource();
             var token = _loadCts.Token;
 
@@ -295,7 +297,8 @@ namespace quick_image_viewer.Managers
 
                 if (!ArchiveManager.IsArchive(path, _settings.EnabledExtensions) && (includeSiblings || includeSubfolders))
                 {
-                    _ = Task.Run(() => DiscoverAdditionalFilesAsync(path, initialFile, includeSiblings, includeSubfolders, token));
+                    var initialSnapshot = new List<string>(_state.Playlist);
+                    _ = Task.Run(() => DiscoverAdditionalFilesAsync(path, initialFile, includeSiblings, includeSubfolders, initialSnapshot, token));
                 }
                 else
                 {
@@ -316,7 +319,8 @@ namespace quick_image_viewer.Managers
             }
             else if (includeSiblings || includeSubfolders)
             {
-                _ = Task.Run(() => DiscoverAdditionalFilesAsync(path, initialFile, includeSiblings, includeSubfolders, token));
+                var initialSnapshot = new List<string>(_state.Playlist);
+                _ = Task.Run(() => DiscoverAdditionalFilesAsync(path, initialFile, includeSiblings, includeSubfolders, initialSnapshot, token));
             }
             else
             {
@@ -344,9 +348,9 @@ namespace quick_image_viewer.Managers
             }
         }
 
-        private async Task DiscoverAdditionalFilesAsync(string path, string initialFile, bool includeSiblings, bool includeSubfolders, CancellationToken token)
+        private async Task DiscoverAdditionalFilesAsync(string path, string initialFile, bool includeSiblings, bool includeSubfolders, List<string> initialSnapshot, CancellationToken token)
         {
-            List<string> accumulatedFiles = new List<string>(_state.Playlist);
+            List<string> accumulatedFiles = initialSnapshot;
             var comparer = new NaturalStringComparer();
             var lastUpdate = DateTime.Now;
 
@@ -397,14 +401,29 @@ namespace quick_image_viewer.Managers
             int index = _state.Playlist.IndexOf(path);
             if (index != -1)
             {
-                if (path == _state.CurrentImagePath)
-                {
-                    Navigate(1, true);
-                }
+                bool wasCurrent = index == _state.CurrentIndex || string.Equals(path, _state.CurrentImagePath, StringComparison.OrdinalIgnoreCase);
 
                 _state.Playlist.RemoveAt(index);
-                if (_state.CurrentIndex > index) _state.CurrentIndex--;
-                if (_state.CurrentIndex >= _state.Playlist.Count) _state.CurrentIndex = _state.Playlist.Count - 1;
+
+                if (_state.Playlist.Count == 0)
+                {
+                    _state.CurrentIndex = -1;
+                    WeakReferenceMessenger.Default.Send(new PlaylistUpdatedMessage(false));
+                    if (wasCurrent && _settings.BoundaryAction == 1)
+                    {
+                        NavigateFolder(1);
+                    }
+                    return;
+                }
+
+                if (_state.CurrentIndex > index)
+                {
+                    _state.CurrentIndex--;
+                }
+                if (_state.CurrentIndex >= _state.Playlist.Count)
+                {
+                    _state.CurrentIndex = _state.Playlist.Count - 1;
+                }
 
                 WeakReferenceMessenger.Default.Send(new PlaylistUpdatedMessage(false));
             }

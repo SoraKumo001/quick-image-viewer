@@ -12,6 +12,10 @@ namespace quick_image_viewer.Helpers
             {
                 return b ? Visibility.Visible : Visibility.Collapsed;
             }
+            if (value is string s)
+            {
+                return !string.IsNullOrEmpty(s) ? Visibility.Visible : Visibility.Collapsed;
+            }
             return Visibility.Collapsed;
         }
 

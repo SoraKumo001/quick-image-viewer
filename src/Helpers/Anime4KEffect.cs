@@ -95,7 +95,7 @@ namespace quick_image_viewer.Helpers
                     { "strength", strength }
                 };
 
-                var imageShader = image.ToShader();
+                using var imageShader = image.ToShader();
                 var children = new SKRuntimeEffectChildren(effect)
                 {
                     { "image", imageShader }
@@ -121,7 +121,7 @@ namespace quick_image_viewer.Helpers
                     { "strength", strength }
                 };
 
-                var imageShader = SKShader.CreateBitmap(bitmap);
+                using var imageShader = SKShader.CreateBitmap(bitmap);
                 var children = new SKRuntimeEffectChildren(effect)
                 {
                     { "image", imageShader }

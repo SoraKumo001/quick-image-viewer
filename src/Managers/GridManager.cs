@@ -206,7 +206,7 @@ namespace quick_image_viewer.Managers
 
                 bool isPdf = PdfManager.IsPdfPath(item.FilePath);
                 var ext = isPdf ? ".pdf" : Path.GetExtension(item.FilePath).ToLowerInvariant();
-                bool mightBeAnimated = ext == ".webp" || ext == ".gif" || ext == ".avis" || ext == ".webm";
+                bool mightBeAnimated = ext == ".webp" || ext == ".gif" || ext == ".avis";
                 bool isVideo = !isPdf && MediaHelper.IsVideo(item.FilePath);
                 bool isArchive = !isPdf && ArchiveManager.IsArchive(item.FilePath);
 
@@ -234,7 +234,7 @@ namespace quick_image_viewer.Managers
                         handledBySkia = true;
                     }
                 }
-                if (mightBeAnimated)
+                if (mightBeAnimated && !isVideo)
                 {
                     byte[]? bytes = null;
                     if (ArchiveManager.IsArchivePath(item.FilePath))
@@ -274,12 +274,15 @@ namespace quick_image_viewer.Managers
 
                             if (codec.FrameCount > 1)
                             {
-                                if (token.IsCancellationRequested) { codec.Dispose(); skData.Dispose(); return; }
-
-                                item.CodecData = skData;
-                                item.Codec = codec;
-                                item.FrameCount = codec.FrameCount;
-                                item.CurrentFrame = 0;
+                                lock (item)
+                                {
+                                    if (token.IsCancellationRequested) { codec.Dispose(); skData.Dispose(); return; }
+                                    item.DisposeCodec();
+                                    item.CodecData = skData;
+                                    item.Codec = codec;
+                                    item.FrameCount = codec.FrameCount;
+                                    item.CurrentFrame = 0;
+                                }
                                 _window.DispatcherQueue.TryEnqueue(() =>
                                 {
                                     if (!token.IsCancellationRequested)
@@ -465,7 +468,7 @@ namespace quick_image_viewer.Managers
                 try
                 {
                     var stream = File.OpenRead(item.FilePath);
-                    _window.DispatcherQueue.TryEnqueue(async () =>
+                    bool enqueued = _window.DispatcherQueue.TryEnqueue(async () =>
                     {
                         try
                         {
@@ -483,6 +486,10 @@ namespace quick_image_viewer.Managers
                             AppLog.Error("GridManager", "BitmapImage fallback assignment failed", ex);
                         }
                     });
+                    if (!enqueued)
+                    {
+                        stream.Dispose();
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -716,7 +723,11 @@ namespace quick_image_viewer.Managers
         {
             if (!_window.IsGridMode && !forceFullUpdate)
             {
-                if (GridItems.Count > 1) GridItems.Clear();
+                if (GridItems.Count > 1)
+                {
+                    foreach (var existing in GridItems) existing.DisposeCodec();
+                    GridItems.Clear();
+                }
                 if (GridItems.Count == 0 && _window.ViewModel.CurrentIndex >= 0 && _window.ViewModel.CurrentIndex < _window.ViewModel.Playlist.Count)
                 {
                     GridItems.Add(new ImageItem { FilePath = _window.ViewModel.Playlist[_window.ViewModel.CurrentIndex], IsLoading = true });
@@ -806,8 +817,14 @@ namespace quick_image_viewer.Managers
         public void Dispose()
         {
             StopGridAnimation();
+            _resizeDebounceTimer?.Stop();
+            _gridItemsLoadCts?.Cancel();
+            _gridItemsLoadCts?.Dispose();
+            _gridItemsLoadCts = null;
             _gridCts?.Cancel();
             _gridCts?.Dispose();
+            _gridCts = null;
+            foreach (var item in GridItems) item.DisposeCodec();
         }
     }
 }

@@ -101,6 +101,11 @@ namespace quick_image_viewer.Helpers
             }
         }
 
+        public void HandlePointerCaptureLost(object sender, PointerRoutedEventArgs e)
+        {
+            _isPanning = false;
+        }
+
         private string GetPathAtPointer()
         {
             if (_window.IsGridMode)
@@ -162,7 +167,7 @@ namespace quick_image_viewer.Helpers
             bool isShift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
             bool isAlt = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
 
-            if (isCtrl)
+            if (isCtrl && !isShift && !isAlt)
             {
                 if (e.Key == VirtualKey.Z)
                 {
@@ -189,10 +194,17 @@ namespace quick_image_viewer.Helpers
                 string path = GetPathAtPointer();
                 if (!string.IsNullOrEmpty(path))
                 {
-                    var dataPackage = new DataPackage();
-                    dataPackage.SetText(path);
-                    Clipboard.SetContent(dataPackage);
-                    _window.ShowNotification(_settings.GetString("Notification_PathCopied"));
+                    try
+                    {
+                        var dataPackage = new DataPackage();
+                        dataPackage.SetText(path);
+                        Clipboard.SetContent(dataPackage);
+                        _window.ShowNotification(_settings.GetString("Notification_PathCopied"));
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Error("InputHandler", "Clipboard.SetContent failed", ex);
+                    }
                 }
                 e.Handled = true;
                 return;
@@ -492,42 +504,54 @@ namespace quick_image_viewer.Helpers
 
         public async void HandleDrop(object sender, DragEventArgs e)
         {
-            if (e.DataView.Contains(StandardDataFormats.StorageItems))
+            var deferral = e.GetDeferral();
+            try
             {
-                var items = await e.DataView.GetStorageItemsAsync();
-                if (items.Count > 0)
+                if (e.DataView.Contains(StandardDataFormats.StorageItems))
                 {
-                    var item = items[0];
-                    if (item is StorageFolder folder)
+                    var items = await e.DataView.GetStorageItemsAsync();
+                    if (items.Count > 0)
                     {
-                        WeakReferenceMessenger.Default.Send(new LoadDirectoryMessage(folder.Path, string.Empty));
-                    }
-                    else if (item is StorageFile file)
-                    {
-                        string ext = Path.GetExtension(file.Path).ToLowerInvariant();
-                        bool isSupported = FolderDiscoveryService.IsSupportedExtension(ext, _settings.EnabledExtensions);
-                        bool isArchive = ArchiveManager.IsArchive(file.Path);
-                        bool isPdf = PdfManager.IsPdfPath(file.Path);
+                        var item = items[0];
+                        if (item is StorageFolder folder)
+                        {
+                            WeakReferenceMessenger.Default.Send(new LoadDirectoryMessage(folder.Path, string.Empty));
+                        }
+                        else if (item is StorageFile file)
+                        {
+                            string ext = Path.GetExtension(file.Path).ToLowerInvariant();
+                            bool isSupported = FolderDiscoveryService.IsSupportedExtension(ext, _settings.EnabledExtensions);
+                            bool isArchive = ArchiveManager.IsArchive(file.Path);
+                            bool isPdf = PdfManager.IsPdfPath(file.Path);
 
-                        if (isPdf)
-                        {
-                            WeakReferenceMessenger.Default.Send(new LoadDirectoryMessage(file.Path));
-                        }
-                        else if (isSupported)
-                        {
-                            string dir = Path.GetDirectoryName(file.Path) ?? string.Empty;
-                            WeakReferenceMessenger.Default.Send(new LoadDirectoryMessage(dir, file.Path));
-                        }
-                        else if (isArchive)
-                        {
-                            WeakReferenceMessenger.Default.Send(new LoadDirectoryMessage(file.Path));
-                        }
-                        else
-                        {
-                            _window.ShowNotification(_settings.GetString("Notification_NotAnImage"));
+                            if (isPdf)
+                            {
+                                WeakReferenceMessenger.Default.Send(new LoadDirectoryMessage(file.Path));
+                            }
+                            else if (isSupported)
+                            {
+                                string dir = Path.GetDirectoryName(file.Path) ?? string.Empty;
+                                WeakReferenceMessenger.Default.Send(new LoadDirectoryMessage(dir, file.Path));
+                            }
+                            else if (isArchive)
+                            {
+                                WeakReferenceMessenger.Default.Send(new LoadDirectoryMessage(file.Path));
+                            }
+                            else
+                            {
+                                _window.ShowNotification(_settings.GetString("Notification_NotAnImage"));
+                            }
                         }
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("InputHandler", "HandleDrop failed", ex);
+            }
+            finally
+            {
+                deferral.Complete();
             }
         }
 

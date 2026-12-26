@@ -31,7 +31,7 @@ namespace quick_image_viewer.Services.LoaderStrategies
             IViewerCacheManager cacheManager)
         {
             var uiToken = pageControl.GetNewLoadToken();
-            var combinedCts = CancellationTokenSource.CreateLinkedTokenSource(token, uiToken);
+            using var combinedCts = CancellationTokenSource.CreateLinkedTokenSource(token, uiToken);
             var combinedToken = combinedCts.Token;
 
             try
@@ -39,6 +39,7 @@ namespace quick_image_viewer.Services.LoaderStrategies
                 await EnqueueOnDispatcherAsync(pageControl.DispatcherQueue, async () =>
                 {
                     if (combinedToken.IsCancellationRequested) return;
+                    pageControl.VideoPlayer.SetCurrentVideoPath(filePath);
                     var mp = pageControl.CreateNewMediaPlayer();
 
                     try
@@ -71,7 +72,7 @@ namespace quick_image_viewer.Services.LoaderStrategies
 
                         if (combinedToken.IsCancellationRequested) return;
 
-                        ConfigureMediaPlayer(mp, pageControl, combinedToken);
+                        ConfigureMediaPlayer(mp, pageControl, token, uiToken);
 
                         var fSource = pageControl.FFmpegSource;
                         if (fSource != null && !combinedToken.IsCancellationRequested)
@@ -111,8 +112,11 @@ namespace quick_image_viewer.Services.LoaderStrategies
                 }
             }
 
-            renderer.Reset();
-            renderer.CurrentFilePath = filePath;
+            if (!combinedToken.IsCancellationRequested)
+            {
+                renderer.Reset();
+                renderer.CurrentFilePath = filePath;
+            }
         }
 
         private async Task<FFmpegMediaSource?> CreateFFmpegMediaSourceAsync(string filePath, MediaSourceConfig config)
@@ -146,17 +150,19 @@ namespace quick_image_viewer.Services.LoaderStrategies
             return null;
         }
 
-        private void ConfigureMediaPlayer(MediaPlayer mp, ViewerPageControl pageControl, CancellationToken token)
+        private void ConfigureMediaPlayer(MediaPlayer mp, ViewerPageControl pageControl, CancellationToken token, CancellationToken uiToken)
         {
+            bool IsCancelled() => token.IsCancellationRequested || uiToken.IsCancellationRequested;
+
             void OnMediaOpened(MediaPlayer sender, object args)
             {
-                if (token.IsCancellationRequested) return;
+                if (IsCancelled()) return;
 
                 pageControl.DispatcherQueue.TryEnqueue(() =>
                 {
                     try
                     {
-                        if (token.IsCancellationRequested) return;
+                        if (IsCancelled()) return;
                         pageControl.IsMediaReady = true;
 
                         try
@@ -186,7 +192,7 @@ namespace quick_image_viewer.Services.LoaderStrategies
                         pageControl.PagePlayer.Visibility = Visibility.Visible;
                         pageControl.PageCanvas.Visibility = Visibility.Collapsed;
 
-                        if (!token.IsCancellationRequested)
+                        if (!IsCancelled())
                         {
                             try { sender.Play(); } catch (Exception ex) { AppLog.Error("VideoLoaderStrategy", "Auto-play failed", ex); }
                         }
@@ -197,13 +203,13 @@ namespace quick_image_viewer.Services.LoaderStrategies
 
             void OnMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args)
             {
-                if (token.IsCancellationRequested) return;
+                if (IsCancelled()) return;
 
                 pageControl.DispatcherQueue.TryEnqueue(() =>
                 {
                     try
                     {
-                        if (token.IsCancellationRequested) return;
+                        if (IsCancelled()) return;
                         pageControl.LoadingRing.IsActive = false;
                         pageControl.PageImage.Source = null;
                         pageControl.PageImage.Visibility = Visibility.Collapsed;

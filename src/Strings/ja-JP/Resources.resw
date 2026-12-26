@@ -334,7 +334,7 @@
   <data name="KeyBinding_ToggleStretchMode" xml:space="preserve">
     <value>表示サイズ切替 (全体/一杯/実寸)</value>
   </data>
-  <data name="KeyBinding_ResetAll" xml:space="preserve">
+  <data name="KeyBinding_ResetAll.Content" xml:space="preserve">
     <value>デフォルトに戻す</value>
   </data>
   <data name="KeyBinding_PressShortcut" xml:space="preserve">
@@ -715,6 +715,24 @@
   </data>
   <data name="KeyBinding_ToggleReadingDirection" xml:space="preserve">
     <value>読取方向の切り替え</value>
+  </data>
+  <data name="KeyBinding_ToggleAnime4K" xml:space="preserve">
+    <value>Anime4K の切り替え</value>
+  </data>
+  <data name="Resize_Title.Text" xml:space="preserve">
+    <value>画像のサイズ変更</value>
+  </data>
+  <data name="Resize_Width.Header" xml:space="preserve">
+    <value>幅</value>
+  </data>
+  <data name="Resize_Height.Header" xml:space="preserve">
+    <value>高さ</value>
+  </data>
+  <data name="Resize_Cancel.Content" xml:space="preserve">
+    <value>キャンセル</value>
+  </data>
+  <data name="Resize_Apply.Content" xml:space="preserve">
+    <value>変更</value>
   </data>
 </root>
 

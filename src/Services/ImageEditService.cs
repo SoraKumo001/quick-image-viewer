@@ -14,6 +14,7 @@ namespace quick_image_viewer.Services
     {
         private readonly IImageEditHost _window;
         private readonly Dictionary<string, EditSession> _pendingEdits = new Dictionary<string, EditSession>();
+        private readonly System.Threading.SemaphoreSlim _editLock = new(1, 1);
 
         public ImageEditService(IImageEditHost window)
         {
@@ -46,9 +47,14 @@ namespace quick_image_viewer.Services
 
         public void RenameSession(string oldPath, string newPath)
         {
+            if (string.Equals(oldPath, newPath, StringComparison.OrdinalIgnoreCase)) return;
             if (_pendingEdits.TryGetValue(oldPath, out var session))
             {
                 _pendingEdits.Remove(oldPath);
+                if (_pendingEdits.TryGetValue(newPath, out var existing))
+                {
+                    existing.Dispose();
+                }
                 _pendingEdits[newPath] = session;
             }
         }
@@ -198,35 +204,79 @@ namespace quick_image_viewer.Services
 
         public async Task ApplyTransformationAsync(string path, Func<SKBitmap?, SKBitmap?> transform)
         {
-            _window.ViewerManager?.StopAnimation();
-
-            // Clear current image sources to prevent access violations during update
-            _window.ViewerManager?.ClearPageImageForPath(path);
-
-            SKBitmap? baseBmp = GetCurrentBitmap(path);
-            bool isNewSession = baseBmp == null;
-            if (isNewSession)
+            await _editLock.WaitAsync();
+            try
             {
-                baseBmp = await LoadOriginalBitmapAsync(path);
-            }
+                _window.ViewerManager?.StopAnimation();
 
-            if (baseBmp == null) return;
+                // Clear current image sources to prevent access violations during update
+                _window.ViewerManager?.ClearPageImageForPath(path);
 
-            var newBmp = await Task.Run(() => transform(baseBmp));
+                SKBitmap? existingBmp = GetCurrentBitmap(path);
+                bool isNewSession = existingBmp == null;
+                SKBitmap? originalToStore = null;
+                SKBitmap? workingCopy = null;
 
-            if (newBmp != null)
-            {
-                _window.DispatcherQueue.TryEnqueue(() =>
+                if (isNewSession)
                 {
-                    if (isNewSession)
-                    {
-                        // Add original so we can undo back to it
-                        AddPendingEdit(path, baseBmp);
-                    }
+                    originalToStore = await LoadOriginalBitmapAsync(path);
+                    workingCopy = originalToStore?.Copy();
+                }
+                else
+                {
+                    workingCopy = existingBmp!.Copy();
+                }
 
-                    AddPendingEdit(path, newBmp);
-                    WeakReferenceMessenger.Default.Send(new EditActionCompletedMessage(path, newBmp));
-                });
+                if (workingCopy == null)
+                {
+                    originalToStore?.Dispose();
+                    return;
+                }
+
+                SKBitmap? newBmp = null;
+                try
+                {
+                    newBmp = await Task.Run(() => transform(workingCopy));
+                }
+                finally
+                {
+                    workingCopy.Dispose();
+                }
+
+                if (newBmp != null)
+                {
+                    bool enqueued = _window.DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (isNewSession && originalToStore != null)
+                        {
+                            if (GetSession(path) == null)
+                            {
+                                AddPendingEdit(path, originalToStore);
+                            }
+                            else
+                            {
+                                originalToStore.Dispose();
+                            }
+                        }
+
+                        AddPendingEdit(path, newBmp);
+                        WeakReferenceMessenger.Default.Send(new EditActionCompletedMessage(path, newBmp));
+                    });
+
+                    if (!enqueued)
+                    {
+                        originalToStore?.Dispose();
+                        newBmp.Dispose();
+                    }
+                }
+                else
+                {
+                    originalToStore?.Dispose();
+                }
+            }
+            finally
+            {
+                _editLock.Release();
             }
         }
     }
@@ -265,8 +315,11 @@ namespace quick_image_viewer.Services
         {
             if (_currentIndex >= 0 && _currentIndex < _history.Count)
             {
-                _history[_currentIndex].Dispose();
-                _history[_currentIndex] = bitmap;
+                if (!ReferenceEquals(_history[_currentIndex], bitmap))
+                {
+                    _history[_currentIndex].Dispose();
+                    _history[_currentIndex] = bitmap;
+                }
             }
             else
             {

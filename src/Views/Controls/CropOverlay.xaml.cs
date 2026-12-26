@@ -92,10 +92,12 @@ namespace quick_image_viewer.Views.Controls
             if (e.Key == Windows.System.VirtualKey.Enter)
             {
                 ExecuteCrop();
+                e.Handled = true;
             }
             else if (e.Key == Windows.System.VirtualKey.Escape)
             {
                 Close();
+                e.Handled = true;
             }
         }
 
@@ -116,7 +118,7 @@ namespace quick_image_viewer.Views.Controls
         {
             var parent = this.Parent as Panel;
             parent?.Children.Remove(this);
-            _window.IsDialogOpen = false;
+            _window.DispatcherQueue.TryEnqueue(() => _window.IsDialogOpen = false);
         }
     }
 }

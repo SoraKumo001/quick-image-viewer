@@ -304,6 +304,8 @@ namespace quick_image_viewer
             RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(RootGrid_PointerPressed), true);
             RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(RootGrid_PointerMoved), true);
             RootGrid.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(RootGrid_PointerReleased), true);
+            RootGrid.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(RootGrid_PointerCaptureLost), true);
+            RootGrid.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(RootGrid_PointerCaptureLost), true);
             RootGrid.AddHandler(UIElement.PointerEnteredEvent, new PointerEventHandler(RootGrid_PointerMoved), true);
             RootGrid.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(RootGrid_KeyDown), true);
         }
@@ -317,16 +319,23 @@ namespace quick_image_viewer
 
         public async void Receive(PlaylistUpdatedMessage message)
         {
-            UpdateGridItems(message.ForceFullGridUpdate);
-
-            if (_isFirstLoad)
+            try
             {
-                _isFirstLoad = false;
-                // 起動直後はUIのレイアウトが完了するまで少し待機する
-                await Task.Delay(200);
-            }
+                UpdateGridItems(message.ForceFullGridUpdate);
 
-            RequestDisplayUpdate();
+                if (_isFirstLoad)
+                {
+                    _isFirstLoad = false;
+                    // 起動直後はUIのレイアウトが完了するまで少し待機する
+                    await Task.Delay(200);
+                }
+
+                RequestDisplayUpdate();
+            }
+            catch (Exception ex)
+            {
+                Common.AppLog.Error("MainWindow", "Receive(PlaylistUpdatedMessage) failed", ex);
+            }
         }
 
         public void Receive(SlideshowNextRequestedMessage message)
@@ -429,35 +438,7 @@ namespace quick_image_viewer
         private void HandleSlideshowNextRequest()
         {
             if (!ViewModel.IsSlideshowRunning) return;
-            if (_settings.SlideshowRandom)
-            {
-                RequestDisplayUpdate();
-                return;
-            }
-
-            if (!IsAtSlideshowBoundary())
-            {
-                RequestDisplayUpdate();
-                return;
-            }
-
-            if (_settings.SlideshowNextFolder)
-            {
-                WeakReferenceMessenger.Default.Send(new FolderNavigationMessage(1));
-                return;
-            }
-
-            if (_settings.SlideshowLoop)
-            {
-                CurrentIndex = 0;
-                RequestDisplayUpdate();
-            }
-        }
-
-        private bool IsAtSlideshowBoundary()
-        {
-            int increment = _settings.MangaSplitCount;
-            return CurrentIndex + increment >= Playlist.Count;
+            RequestDisplayUpdate();
         }
 
         private void CopyPathToClipboard(string path)
@@ -794,16 +775,25 @@ namespace quick_image_viewer
         private void SlideshowDialog_Opened(ContentDialog sender, ContentDialogOpenedEventArgs args) => SlideshowManager.SlideshowDialog_Opened(sender, args);
         private void SlideshowDialog_PrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args) => SlideshowManager.SlideshowDialog_PrimaryButtonClick(sender, args);
 
+        private void RootGrid_PointerCaptureLost(object sender, PointerRoutedEventArgs e) => InputHandler.HandlePointerCaptureLost(sender, e);
+
         private async void OpenFolderButton_Click(object sender, object e)
         {
-            var picker = new Windows.Storage.Pickers.FolderPicker();
-            var hwnd = WindowHandle;
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-            picker.FileTypeFilter.Add("*");
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder != null)
+            try
             {
-                LoadDirectory(folder.Path);
+                var picker = new Windows.Storage.Pickers.FolderPicker();
+                var hwnd = WindowHandle;
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+                picker.FileTypeFilter.Add("*");
+                var folder = await picker.PickSingleFolderAsync();
+                if (folder != null)
+                {
+                    LoadDirectory(folder.Path);
+                }
+            }
+            catch (Exception ex)
+            {
+                Common.AppLog.Error("MainWindow", "OpenFolderButton_Click failed", ex);
             }
         }
 
@@ -821,6 +811,7 @@ namespace quick_image_viewer
             ViewerManager.Dispose();
             GridManager.Dispose();
             SlideshowManager.Dispose();
+            ViewerCacheManager.Dispose();
             foreach (var item in GridItems) item.DisposeCodec();
         }
 

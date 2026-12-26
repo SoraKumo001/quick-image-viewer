@@ -23,12 +23,12 @@
             <StackPanel Spacing="16">
                 <TextBlock x:Uid="Resize_Title" Text="Resize Image" FontSize="18" FontWeight="SemiBold" Foreground="White" />
 
-                <NumberBox x:Name="BoxWidth" x:Uid="Resize_Width" Header="Width" Value="0" SpinButtonPlacementMode="Compact" />
-                <NumberBox x:Name="BoxHeight" x:Uid="Resize_Height" Header="Height" Value="0" SpinButtonPlacementMode="Compact" />
+                <NumberBox x:Name="BoxWidth" x:Uid="Resize_Width" Header="Width" Value="0" Minimum="1" Maximum="16384" SpinButtonPlacementMode="Compact" />
+                <NumberBox x:Name="BoxHeight" x:Uid="Resize_Height" Header="Height" Value="0" Minimum="1" Maximum="16384" SpinButtonPlacementMode="Compact" />
 
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,16,0,0">
                     <Button x:Uid="Resize_Cancel" Content="Cancel" Width="80" Click="BtnCancel_Click" />
-                    <Button x:Uid="Resize_Apply" Content="Resize" Width="80" Style="{StaticResource AccentButtonStyle}" Click="BtnApply_Click" />
+                    <Button x:Name="BtnApply" x:Uid="Resize_Apply" Content="Resize" Width="80" Style="{StaticResource AccentButtonStyle}" Click="BtnApply_Click" />
                 </StackPanel>
             </StackPanel>
         </Border>

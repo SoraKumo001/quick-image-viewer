@@ -757,13 +757,13 @@ namespace quick_image_viewer.Managers
                 _resizeTimer = new Microsoft.UI.Xaml.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Constants.LAYOUT_DEBOUNCE_MS) };
                 _resizeTimer.Tick += (s, e) =>
                 {
-                    _resizeTimer.Stop();
+                    _resizeTimer?.Stop();
                     ProcessDelayedResize(_lastResizeWidth, _lastResizeHeight);
                 };
             }
 
-            _resizeTimer.Stop();
-            _resizeTimer.Start();
+            _resizeTimer?.Stop();
+            _resizeTimer?.Start();
         }
 
         private void ProcessDelayedResize(double width, double height)
@@ -777,15 +777,18 @@ namespace quick_image_viewer.Managers
                 _ = Task.Run(() =>
                 {
                     int newLayout = _layoutManager.GetEffectiveQuadLayout(currentIndex, playlistSnapshot, width, height);
-                    if (newLayout != _cachedQuadLayout)
+                    _window.DispatcherQueue.TryEnqueue(() =>
                     {
-                        _cachedQuadLayout = newLayout;
-                        _window.DispatcherQueue.TryEnqueue(() => ApplyCurrentLayout());
-                    }
-                    else
-                    {
-                        _window.DispatcherQueue.TryEnqueue(() => UpdateAllVideoVisualSizes());
-                    }
+                        if (newLayout != _cachedQuadLayout)
+                        {
+                            _cachedQuadLayout = newLayout;
+                            ApplyCurrentLayout();
+                        }
+                        else
+                        {
+                            UpdateAllVideoVisualSizes();
+                        }
+                    });
                 });
             }
             else
@@ -1005,7 +1008,11 @@ namespace quick_image_viewer.Managers
 
         public void Dispose()
         {
+            WeakReferenceMessenger.Default.UnregisterAll(this);
+            _resizeTimer?.Stop();
             _displayCts?.Cancel();
+            _displayCts?.Dispose();
+            _displayCts = null;
             _cacheManager.CancelPreloads();
             if (_window.ViewerControl != null)
             {

@@ -43,29 +43,19 @@ namespace quick_image_viewer.Services.LoaderStrategies
                     await netStream.CopyToAsync(ms);
                     byte[] bytes = ms.ToArray();
 
-                    var skData = SKData.CreateCopy(bytes);
+                    using var skData = SKData.CreateCopy(bytes);
                     if (skData == null) return;
 
                     var bitmap = SKBitmap.Decode(skData);
-                    if (bitmap == null)
-                    {
-                        skData.Dispose();
-                        return;
-                    }
+                    if (bitmap == null) return;
 
                     if (!token.IsCancellationRequested)
                     {
-                        renderer.Reset();
-                        renderer.CurrentFilePath = filePath;
-                        renderer.Data = skData;
-                        renderer.Bitmap = bitmap;
-                        renderer.FrameCount = 1;
-                        renderer.CurrentFrame = 0;
+                        renderer.AssignBitmap(bitmap, filePath);
                     }
                     else
                     {
                         bitmap.Dispose();
-                        skData.Dispose();
                     }
                 }, token);
 

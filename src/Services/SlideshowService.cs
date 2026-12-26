@@ -84,6 +84,25 @@ namespace quick_image_viewer.Services
         private void HandleRandomNext()
         {
             var playlist = _state.Playlist;
+            if (playlist.Count == 0) return;
+
+            if (playlist.Count == 1)
+            {
+                _remainingIndices.Clear();
+                _lastPlaylistCount = 1;
+                if (_settings.SlideshowLoop)
+                {
+                    CurrentRandomIndices[0] = 0;
+                    for (int i = 1; i < 4; i++) CurrentRandomIndices[i] = -1;
+                    _state.CurrentIndex = 0;
+                    WeakReferenceMessenger.Default.Send(new SlideshowNextRequestedMessage());
+                }
+                else
+                {
+                    Stop();
+                }
+                return;
+            }
 
             if (playlist.Count > _lastPlaylistCount)
             {
@@ -91,10 +110,15 @@ namespace quick_image_viewer.Services
                 _lastPlaylistCount = playlist.Count;
                 Shuffle();
             }
+            else if (playlist.Count < _lastPlaylistCount)
+            {
+                _remainingIndices.RemoveAll(i => i < 0 || i >= playlist.Count);
+                _lastPlaylistCount = playlist.Count;
+            }
 
             if (_remainingIndices.Count == 0)
             {
-                if (_settings.SlideshowLoop || _lastPlaylistCount <= 1)
+                if (_settings.SlideshowLoop)
                 {
                     _remainingIndices.AddRange(Enumerable.Range(0, playlist.Count));
                     _remainingIndices.Remove(_state.CurrentIndex);
@@ -105,6 +129,12 @@ namespace quick_image_viewer.Services
                     Stop();
                     return;
                 }
+            }
+
+            if (_remainingIndices.Count == 0)
+            {
+                Stop();
+                return;
             }
 
             int nextIdx = _remainingIndices[0];
@@ -139,8 +169,7 @@ namespace quick_image_viewer.Services
             {
                 if (_settings.SlideshowNextFolder)
                 {
-                    // For folder navigation, we still need the coordinator to handle it
-                    WeakReferenceMessenger.Default.Send(new SlideshowNextRequestedMessage());
+                    WeakReferenceMessenger.Default.Send(new quick_image_viewer.ViewModels.FolderNavigationMessage(1));
                 }
                 else if (_settings.SlideshowLoop)
                 {

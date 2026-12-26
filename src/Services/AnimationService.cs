@@ -80,10 +80,13 @@ namespace quick_image_viewer.Services
             _gridStoryboard.Children.Add(animIn);
             _gridStoryboard.Children.Add(animOut);
 
-            _gridStoryboard.Completed += (s, e) =>
+            var storyboard = _gridStoryboard;
+            storyboard.Completed += (s, e) =>
             {
+                if (_gridStoryboard != storyboard) return;
                 _window.DispatcherQueue.TryEnqueue(() =>
                 {
+                    if (_gridStoryboard != storyboard) return;
                     prevGrid.Opacity = 0;
                     prevGrid.Visibility = Visibility.Collapsed;
                     currentGrid.Opacity = 1;

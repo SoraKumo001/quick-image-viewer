@@ -31,24 +31,24 @@ namespace quick_image_viewer.Services.LoaderStrategies
         {
             try
             {
-                SoftwareBitmap? cachedSoftwareBitmap = cacheManager.GetCachedSoftwareBitmap(filePath);
+                using SoftwareBitmap? cachedSoftwareBitmap = cacheManager.GetCachedSoftwareBitmap(filePath);
 
                 if (cachedSoftwareBitmap != null)
                 {
                     var softwareSource = new SoftwareBitmapSource();
+                    bool loadedFromCache = false;
                     try
                     {
-                        var copy = SoftwareBitmap.Copy(cachedSoftwareBitmap);
-                        await softwareSource.SetBitmapAsync(copy);
+                        await softwareSource.SetBitmapAsync(cachedSoftwareBitmap);
+                        loadedFromCache = true;
                     }
                     catch (Exception ex)
                     {
                         AppLog.Error("NormalImageLoaderStrategy", "Cached software bitmap copy failed", ex);
                         softwareSource.Dispose();
-                        cachedSoftwareBitmap = null;
                     }
 
-                    if (cachedSoftwareBitmap != null)
+                    if (loadedFromCache)
                     {
                         if (token.IsCancellationRequested)
                         {

@@ -1,5 +1,7 @@
 using quick_image_viewer.Common;
 using System;
+using System.Collections.Concurrent;
+using System.Linq;
 using System.Threading.Tasks;
 using Windows.Data.Pdf;
 using Windows.Storage;
@@ -9,7 +11,8 @@ namespace quick_image_viewer.Managers
 {
     public static class PdfManager
     {
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, PdfDocument> _documentCache = new();
+        private const int MaxCachedDocuments = 8;
+        private static readonly ConcurrentDictionary<string, PdfDocument> _documentCache = new(StringComparer.OrdinalIgnoreCase);
 
         public static async Task<int> GetPageCountAsync(string filePath)
         {
@@ -27,12 +30,18 @@ namespace quick_image_viewer.Managers
 
         public static async Task<PdfDocument?> GetDocumentAsync(string filePath)
         {
+            if (string.IsNullOrEmpty(filePath)) return null;
             if (_documentCache.TryGetValue(filePath, out var cached)) return cached;
 
             try
             {
                 var file = await StorageFile.GetFileFromPathAsync(filePath);
                 var doc = await PdfDocument.LoadFromFileAsync(file);
+                if (_documentCache.Count >= MaxCachedDocuments)
+                {
+                    var firstKey = _documentCache.Keys.FirstOrDefault();
+                    if (firstKey != null) _documentCache.TryRemove(firstKey, out _);
+                }
                 _documentCache.TryAdd(filePath, doc);
                 return doc;
             }
@@ -50,7 +59,8 @@ namespace quick_image_viewer.Managers
 
         public static (string filePath, int pageIndex) SplitVirtualPath(string virtualPath)
         {
-            int start = virtualPath.LastIndexOf("[page=");
+            if (string.IsNullOrEmpty(virtualPath)) return (string.Empty, 0);
+            int start = virtualPath.LastIndexOf("[page=", StringComparison.Ordinal);
             if (start == -1) return (virtualPath, 0);
 
             string filePath = virtualPath.Substring(0, start);
@@ -60,36 +70,44 @@ namespace quick_image_viewer.Managers
             return (filePath, pageIndex);
         }
 
-        public static bool IsPdfPath(string path)
+        public static bool IsPdfPath(string? path)
         {
-            return path.ToLower().EndsWith(".pdf") || path.Contains("[page=");
+            if (string.IsNullOrEmpty(path)) return false;
+            if (path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) return true;
+            if (IsVirtualPath(path))
+            {
+                var (actualPath, _) = SplitVirtualPath(path);
+                return actualPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
+            }
+            return false;
         }
 
-        public static bool IsVirtualPath(string path)
+        public static bool IsVirtualPath(string? path)
         {
-            return path.Contains("[page=");
+            return !string.IsNullOrEmpty(path) && path.Contains("[page=", StringComparison.Ordinal);
         }
 
         public static async Task<IRandomAccessStream?> RenderPageToStreamAsync(string filePath, int pageIndex)
         {
+            if (pageIndex < 0) return null;
+
+            InMemoryRandomAccessStream? stream = null;
             try
             {
                 var doc = await GetDocumentAsync(filePath);
-                if (doc == null || pageIndex >= doc.PageCount) return null;
+                if (doc == null || (uint)pageIndex >= doc.PageCount) return null;
 
                 using var page = doc.GetPage((uint)pageIndex);
-                var stream = new InMemoryRandomAccessStream();
+                stream = new InMemoryRandomAccessStream();
 
                 var options = new PdfPageRenderOptions();
-                // 変換品質向上のため、少し大きめにレンダリング（必要に応じて調整）
-                // デフォルトのDPI設定で十分な場合は指定不要
-
                 await page.RenderToStreamAsync(stream, options);
                 stream.Seek(0);
                 return stream;
             }
             catch (Exception ex)
             {
+                stream?.Dispose();
                 AppLog.Error("PdfManager", $"RenderPageToStreamAsync failed for '{filePath}' page {pageIndex}", ex);
                 return null;
             }

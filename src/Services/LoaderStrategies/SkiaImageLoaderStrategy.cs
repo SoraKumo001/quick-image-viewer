@@ -26,19 +26,11 @@ namespace quick_image_viewer.Services.LoaderStrategies
         {
             await Task.Run(() =>
             {
-                var tempRenderer = new PageRenderer();
+                using var tempRenderer = new PageRenderer();
                 tempRenderer.LoadSkia(filePath, token);
                 if (!token.IsCancellationRequested)
                 {
-                    renderer.Reset();
-                    renderer.CurrentFilePath = filePath;
-                    renderer.Data = tempRenderer.Data;
-                    renderer.Codec = tempRenderer.Codec;
-                    renderer.Bitmap = tempRenderer.Bitmap;
-                    renderer.FrameCount = tempRenderer.FrameCount;
-                    renderer.CurrentFrame = tempRenderer.CurrentFrame;
-                    renderer.PriorFrame = tempRenderer.PriorFrame;
-                    renderer.CurrentFrameDuration = tempRenderer.CurrentFrameDuration;
+                    renderer.TransferFrom(tempRenderer, filePath);
                 }
             }, token);
 

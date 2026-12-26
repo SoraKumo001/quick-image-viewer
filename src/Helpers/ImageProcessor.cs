@@ -278,9 +278,10 @@ namespace quick_image_viewer.Helpers
                             };
                         }
 
-                        if (matrix != null)
+                        using SKColorFilter? colorFilter = matrix != null ? SKColorFilter.CreateColorMatrix(matrix) : null;
+                        if (colorFilter != null)
                         {
-                            paint.ColorFilter = SKColorFilter.CreateColorMatrix(matrix);
+                            paint.ColorFilter = colorFilter;
                         }
                         canvas.DrawBitmap(source, 0, 0, paint);
                     }
@@ -397,6 +398,15 @@ namespace quick_image_viewer.Helpers
         }
 
         /// <summary>
+        public static void InvalidateSizeCache(string path)
+        {
+            if (!string.IsNullOrEmpty(path))
+            {
+                _sizeCache.TryRemove(path, out _);
+            }
+        }
+
+        /// <summary>
         /// Retrieves the original size of the image.
         /// </summary>
         public static (int width, int height) GetImageSize(string sourcePath)
@@ -420,8 +430,8 @@ namespace quick_image_viewer.Helpers
                 else if (PdfManager.IsPdfPath(sourcePath))
                 {
                     var (actualPath, pageIndex) = PdfManager.SplitVirtualPath(sourcePath);
-                    var doc = PdfManager.GetDocumentAsync(actualPath).GetAwaiter().GetResult();
-                    if (doc != null && pageIndex < doc.PageCount)
+                    var doc = Task.Run(() => PdfManager.GetDocumentAsync(actualPath)).GetAwaiter().GetResult();
+                    if (doc != null && pageIndex >= 0 && (uint)pageIndex < doc.PageCount)
                     {
                         using var page = doc.GetPage((uint)pageIndex);
                         // Convert points to roughly pixels (assuming 96 DPI if we don't know better)
@@ -449,6 +459,7 @@ namespace quick_image_viewer.Helpers
                             var dim = resultTask.GetAwaiter().GetResult();
                             if (dim.Item1 > 0 && dim.Item2 > 0)
                             {
+                                _sizeCache.TryAdd(sourcePath, dim);
                                 return dim;
                             }
                         }
@@ -456,7 +467,9 @@ namespace quick_image_viewer.Helpers
                         {
                             AppLog.Error("ImageProcessor", $"Video dimension read failed for '{sourcePath}'", ex);
                         }
-                        return (1920, 1080);
+                        var fallback = (1920, 1080);
+                        _sizeCache.TryAdd(sourcePath, fallback);
+                        return fallback;
                     }
 
                     // Fallback to direct FileStream
